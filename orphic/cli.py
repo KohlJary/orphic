@@ -32,13 +32,13 @@ def main(argv=None):
     me.add_argument("--source", default='{"synth": "kars"}')
     me.add_argument("-o", "--out")
     c = sub.add_parser("clip", help="write, read or import a MIDI clip in a project's clips/ folder")
-    c.add_argument("op", choices=["write", "read", "list", "import"])
+    c.add_argument("op", choices=["write", "read", "list", "import", "engrave"])
     c.add_argument("name", nargs="?")
     c.add_argument("--dir", required=True, help="the project folder (clips live in DIR/clips)")
     c.add_argument("--riff", help="song notation")
     c.add_argument("--notes", help="JSON list of notes: bar, beat, pitch, len, vel, pm")
     c.add_argument("--meter", type=int, default=4)
-    c.add_argument("--bars", help="read: a bar or range, like 3 or 1-4")
+    c.add_argument("--bars", help="read/engrave: a bar or range, like 3 or 1-4")
     c.add_argument("--file", help="import: a .mid file")
     c.add_argument("--track", help="import: one named track of it")
     rp = sub.add_parser("reaper", help="build a song as a Reaper session (session.rpp) and render it")
@@ -154,6 +154,12 @@ def main(argv=None):
                 m = _re.match(r"^(\d+)(?:-(\d+))?$", a.bars.strip())
                 if m:
                     first = int(m.group(1)); last = int(m.group(2) or m.group(1))
+            if a.op == "engrave":
+                from .engrave import engrave
+                rep = engrave(notes, a.meter, Path(a.dir) / "clips" / "engraved", name, first,
+                              last if a.bars else None)
+                print(json.dumps({"clip": name, **rep, "dir": str(Path(a.dir) / "clips" / "engraved")}))
+                return
             if a.op != "read":
                 first, last = 1, min(nb, 4)
             print(json.dumps({"clip": name, "file": str(path), "bars": nb, "notes": len(notes),

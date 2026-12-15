@@ -11,7 +11,7 @@ A generator can hand you a finished song in ten seconds. Nobody's home in it. He
 ## What's in the studio
 
 - **Songs as text.** A song is a YAML file: tempo, instruments, sections bar by bar, an arrangement. Start from the shape (`intro 4 · verse 8 · chorus 8 · ...`) and fill each section with clips that loop to fit.
-- **MIDI she can read.** Parts are clips, real `.mid` files that open in any DAW, written from notation or note by note and read back as a piano roll. Silence shows up as silence, and a bar that doesn't fill its beats says so.
+- **MIDI she can read.** Parts are clips, real `.mid` files that open in any DAW, written from notation or note by note, read back as a piano roll, and engraved as sheet music. Silence shows up as silence, and a bar that doesn't fill its beats says so.
 - **Real instruments.** Any VST3 synth (Vitalium, Nekobi, Surge...), General MIDI through FluidSynth, a sampled electric guitar with palm mutes, a TR-808 played from recordings of the actual machine, acoustic kits ([AVL Drumkits](https://www.bandshed.net/avldrumkits/)), and a TR-909 modelled from its circuits, with the panel's knobs.
 - **A tone lab.** Run a guitar through a rig and get it measured: how it breaks up, whether chords turn to mud, sustain, how tight the low end is, mud, fizz, hiss, and exactly what your last knob turn did. Save the rigs you like. Effects chains take VST3 amps and pedals or built-ins (gate, filters, compressor, distortion, delay, chorus, reverb, cab IRs).
 - **Monochord.** It learns a synth or an amp by turning one knob at a time and measuring what each one does. You get a map, not a manual.
@@ -33,6 +33,7 @@ You'll want:
 - [pedalboard](https://github.com/spotify/pedalboard) (installed with the package) and whatever VST3 synths and effects you own
 - [sfizz](https://sfz.tools/sfizz/) (`sfizz_render`) for sampled instruments, and [FluidSynth](https://www.fluidsynth.org/) for General MIDI and the acoustic kits, with a General MIDI soundfont at `$ORPHIC_SOUNDFONT` (default `/usr/share/soundfonts/FluidR3_GM.sf2`)
 - [Acousmatic](https://github.com/KohlJary/acousmatic) for listening back (the `listen` extra installs it)
+- Optional: [LilyPond](https://lilypond.org/) (`lilypond` and `musicxml2ly` on PATH) for `clip engrave`
 - Optional: [Reaper](https://www.reaper.fm/) and Xvfb for sessions (`reaper` and `xvfb-run` on PATH; Orphic keeps its own Reaper settings in `reaper-cfg/` beside the checkout, or `$ORPHIC_REAPER_CFG`); x42 AVLDrums for the acoustic kits (`$ORPHIC_AVLDRUMS`, default `/usr/lib/lv2/avldrums.lv2`)
 
 Samples aren't in the repo. Point Orphic at your own copies:
@@ -49,6 +50,7 @@ Some plugins talk on the way out: Nekobi prints `assertion failure: "! fIsActive
 | `orphic render song.yaml [--listen]` | render a song, and hear it back |
 | `orphic reaper song.yaml -o DIR` | build it as a Reaper session and render it there |
 | `orphic clip write/read/list/import` | parts as MIDI, read back as a piano roll |
+| `orphic clip engrave NAME [--bars 1-4]` | a clip as sheet music: LilyPond draws the staff (a PNG), overlaps as chords, silence as rests |
 | `orphic audition song.yaml SECTION` | one section heard in its place (and as the 5th time round, with `--repeat`), with a part swapped if you like, without rendering the song |
 | `orphic spaces list/save` | the rooms a part can play in, each measured; save one of your own |
 | `orphic noodle` | a riff on loop, heard back fast |
