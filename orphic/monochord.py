@@ -173,7 +173,11 @@ class LV2Effect:
     """An LV2 plugin (Guitarix's pedals and amps, say), run over a file with lv2apply.
 
     Knobs are its input control ports, set as 0..1 across each port's own range so the
-    sweep is the same as for a VST3. Toggles and the enable port are left alone."""
+    sweep is the same as for a VST3. Toggles and the enable port are left alone.
+
+    A plugin lv2apply can't run (an Atom port, or a worker it needs, like Guitarix's main
+    amp gx_amp, which loads its tube and cabinet models on one) goes through Orphic's own
+    small host instead, lv2host.c, built with the C compiler on first use."""
 
     def __init__(self, uri: str):
         import shutil
@@ -197,6 +201,9 @@ class LV2Effect:
                     self.knobs[get("Symbol")] = (lo, hi, de, "integer" in block or "enumeration" in block)
         if not self.inputs:
             raise ValueError(f"{uri!r} takes no audio in")
+        required = info.split("Required Features:", 1)[1].split("Optional Features:", 1)[0] \
+            if "Required Features:" in info else ""
+        self.own_host = "atom#AtomPort" in info or "worker#schedule" in required
 
     def raw_default(self, k):
         lo, hi, de, _ = self.knobs[k]
@@ -221,13 +228,16 @@ class LV2Effect:
         import numpy as np
         import soundfile as sf
         x = dry[:self.inputs] if dry.shape[0] >= self.inputs else np.vstack([dry[0]] * self.inputs)
+        for k in values:
+            if k not in self.knobs:
+                raise ValueError(f"{self.name} has no knob {k!r} (knobs: {', '.join(self.knobs)})")
+        if self.own_host:
+            return self._run_own_host(x, values, sr)
         with tempfile.TemporaryDirectory() as t:
             src, dst = Path(t) / "in.wav", Path(t) / "out.wav"
             sf.write(src, x.T, sr, subtype="FLOAT")
             args = ["lv2apply", "-i", str(src), "-o", str(dst)]
             for k, v in values.items():
-                if k not in self.knobs:
-                    raise ValueError(f"{self.name} has no knob {k!r} (knobs: {', '.join(self.knobs)})")
                 lo, hi, _, _ = self.knobs[k]
                 args += ["-c", k, repr(min(hi, max(lo, float(v))))]
             r = subprocess.run(args + [self.uri], capture_output=True, text=True, timeout=120)
@@ -235,6 +245,55 @@ class LV2Effect:
                 raise ValueError(f"lv2apply failed on {self.name}: {r.stderr.strip()[:200]}")
             y, _ = sf.read(dst, always_2d=True)
         return y.T
+
+    def _run_own_host(self, x, values, sr):
+        import subprocess
+        import tempfile
+        import numpy as np
+        host = lv2host()
+        with tempfile.TemporaryDirectory() as t:
+            src, dst = Path(t) / "in.f32", Path(t) / "out.f32"
+            np.ascontiguousarray(x.T, dtype="<f4").tofile(src)
+            args = [str(host), self.uri, str(src), str(dst), str(x.shape[0]), str(sr)]
+            for k, v in values.items():
+                lo, hi, _, _ = self.knobs[k]
+                args += ["-c", k, repr(min(hi, max(lo, float(v))))]
+            r = subprocess.run(args, capture_output=True, text=True, timeout=300)
+            if r.returncode != 0 or not dst.exists():
+                raise ValueError(f"Orphic's LV2 host failed on {self.name}: {r.stderr.strip()[-200:]}")
+            y = np.fromfile(dst, dtype="<f4")
+        frames = x.shape[1]
+        if not frames or y.size % frames:
+            raise ValueError(f"Orphic's LV2 host gave {self.name} a short output")
+        return y.reshape(frames, y.size // frames).T.astype(np.float64)
+
+
+def lv2host() -> Path:
+    """Orphic's own LV2 host (lv2host.c), compiled once per version of its source into the
+    user's cache. Needs a C compiler and lilv's headers (pkg-config lilv-0)."""
+    import hashlib
+    import os
+    import shutil
+    import subprocess
+    src = Path(__file__).with_name("lv2host.c")
+    tag = hashlib.sha256(src.read_bytes()).hexdigest()[:12]
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "orphic"
+    exe = cache / f"lv2host-{tag}"
+    if exe.exists():
+        return exe
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not cc or not shutil.which("pkg-config"):
+        raise ValueError("this LV2 plugin needs Orphic's own host, which needs a C compiler and pkg-config")
+    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "lilv-0"], capture_output=True, text=True)
+    if flags.returncode != 0:
+        raise ValueError("this LV2 plugin needs Orphic's own host, which needs lilv's headers (pkg-config lilv-0)")
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f".lv2host-{tag}.{os.getpid()}"
+    r = subprocess.run([cc, "-O2", "-o", str(tmp), str(src)] + flags.stdout.split(), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ValueError(f"couldn't build Orphic's LV2 host: {r.stderr.strip()[-300:]}")
+    tmp.replace(exe)
+    return exe
 
 
 def _lv2_uri(effect: str) -> Optional[str]:

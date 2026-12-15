@@ -18,4 +18,4 @@ build-backend = "setuptools.build_meta"
 packages = ["orphic"]
 
 [tool.setuptools.package-data]
-orphic = ["jsfx/*"]
+orphic = ["jsfx/*", "lv2host.c"]
