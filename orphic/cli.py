@@ -192,7 +192,10 @@ def main(argv=None):
     if a.cmd == "map-effect":
         import json
         from .monochord import map_effect
-        out = Path(a.out) if a.out else Path("maps") / Path(a.effect).stem
+        stem = (a.effect[4:] if a.effect.startswith("lv2:") else
+                a.effect.rstrip("#_/").split("/")[-1].split("#")[0].strip("_") if "://" in a.effect else
+                Path(a.effect).stem)
+        out = Path(a.out) if a.out else Path("maps") / stem
         map_effect(a.effect, json.loads(a.source), out, log=log)
         return
     if a.cmd == "noodle":

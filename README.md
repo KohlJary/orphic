@@ -13,7 +13,7 @@ A generator can hand you a finished song in ten seconds. Nobody's home in it. He
 - **Songs as text.** A song is a YAML file: tempo, instruments, sections bar by bar, an arrangement. Start from the shape (`intro 4 · verse 8 · chorus 8 · ...`) and fill each section with clips that loop to fit.
 - **MIDI she can read.** Parts are clips, real `.mid` files that open in any DAW, written from notation or note by note, read back as a piano roll, and engraved as sheet music. Silence shows up as silence, and a bar that doesn't fill its beats says so.
 - **Real instruments.** Any VST3 synth (Vitalium, Nekobi, Surge...), General MIDI through FluidSynth, a sampled electric guitar with palm mutes, a TR-808 played from recordings of the actual machine, acoustic kits ([AVL Drumkits](https://www.bandshed.net/avldrumkits/)), and a TR-909 modelled from its circuits, with the panel's knobs.
-- **A tone lab.** Run a guitar through a rig and get it measured: how it breaks up, whether chords turn to mud, sustain, how tight the low end is, mud, fizz, hiss, and exactly what your last knob turn did. Save the rigs you like. Effects chains take VST3 amps and pedals or built-ins (gate, filters, compressor, distortion, delay, chorus, reverb, cab IRs).
+- **A tone lab.** Run a guitar through a rig and get it measured: how it breaks up, whether chords turn to mud, sustain, how tight the low end is, mud, fizz, hiss, and exactly what your last knob turn did. Save the rigs you like. Effects chains take VST3 amps and pedals, LV2 ones (Guitarix's, through `lv2apply`), or built-ins (gate, filters, compressor, distortion, delay, chorus, reverb, cab IRs).
 - **Monochord.** It learns a synth or an amp by turning one knob at a time and measuring what each one does. You get a map, not a manual.
 - **Noodling.** Loop a riff on any instrument and hear it back in seconds. Keep the ones that land.
 - **Listening back.** Every render gets heard by Acousmatic: form, harmony, rhythm, sound, plus a balance line and a section table (what plays where, how loud each section is). In her vessel ([daemon-core](https://github.com/KohlJary/daemon-core)'s studio), drafts compare against each other, so she can see what a change actually moved.
@@ -55,7 +55,7 @@ Some plugins talk on the way out: Nekobi prints `assertion failure: "! fIsActive
 | `orphic spaces list/save` | the rooms a part can play in, each measured; save one of your own |
 | `orphic noodle` | a riff on loop, heard back fast |
 | `orphic tone` | a guitar through a rig, measured |
-| `orphic monochord SYNTH` / `orphic map-effect FX` | learn what every knob does |
+| `orphic monochord SYNTH` / `orphic map-effect FX` | learn what every knob does (FX: a VST3, or an LV2 plugin as `lv2:gx_bossds1` or its URI) |
 | `orphic check-chain` | check an effects chain before you save it |
 
 ## How good is it

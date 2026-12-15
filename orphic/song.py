@@ -918,13 +918,24 @@ def check_chain(chain) -> None:
                 _set_params(load_plugin(path), fx.get("params"), path)
             except SongError as e:
                 raise SongError(f"effect {i} ({name}): {e}".replace("the synth", "it"))
+        elif "lv2" in fx:
+            from .monochord import LV2Effect, _lv2_uri
+            ref = str(fx["lv2"])
+            try:
+                lv2 = LV2Effect(_lv2_uri(ref if ref.startswith(("http", "urn:", "lv2:")) else f"lv2:{ref}"))
+            except ValueError as e:
+                raise SongError(f"effect {i}: {e}")
+            bad = set(fx.get("params") or {}) - set(lv2.knobs)
+            if bad:
+                raise SongError(f"effect {i} ({ref}) has no {', '.join(sorted(bad))}; knobs: {', '.join(lv2.knobs)}")
         else:
-            raise SongError(f"effect {i} needs plugin (a VST3 like swankyamp) or builtin")
+            raise SongError(f"effect {i} needs plugin (a VST3 like swankyamp), lv2 (a pedal like gx_bossds1) or builtin")
 
 
 def apply_fx(a: np.ndarray, chain) -> np.ndarray:
     """An instrument's effects, in order: a VST3 effect by name (swankyamp, zamtube, or a path)
-    with params, or one of pedalboard's built-ins (distortion, compressor, reverb, delay,
+    with params, an LV2 one ({"lv2": "gx_bossds1", "params": {"DRIVE": 0.8}}, knobs in the
+    units its map shows), or one of pedalboard's built-ins (distortion, compressor, reverb, delay,
     chorus, gain, highpass, lowpass, noisegate, convolution for a cabinet IR, ...)."""
     if not chain:
         return a
@@ -936,6 +947,18 @@ def apply_fx(a: np.ndarray, chain) -> np.ndarray:
     out = np.ascontiguousarray(a.astype(np.float32))
     for fx in chain:
         fx = dict(fx)
+        if "lv2" in fx:
+            # an LV2 pedal or amp (Guitarix's, say): lv2:NAME or a URI, knobs in its own units
+            from .monochord import LV2Effect, _lv2_uri
+            ref = str(fx["lv2"])
+            try:
+                lv2 = LV2Effect(_lv2_uri(ref if ref.startswith(("http", "urn:", "lv2:")) else f"lv2:{ref}"))
+                out = np.ascontiguousarray(lv2.run(out, fx.get("params") or {}, SR).astype(np.float32))
+            except ValueError as e:
+                raise SongError(f"lv2 {ref}: {e}")
+            if out.shape[0] == 1:
+                out = np.vstack([out, out])
+            continue
         if "builtin" in fx:
             kind = str(fx.pop("builtin")).lower()
             if kind not in built:
@@ -957,7 +980,12 @@ def apply_fx(a: np.ndarray, chain) -> np.ndarray:
             _quick_load()
             eff = load_plugin(path)
             _set_params(eff, fx.get("params"), path)
-        out = eff(out, SR, reset=True)
+        try:
+            out = eff(out, SR, reset=True)
+        except ValueError as e:
+            if "channel" not in str(e):
+                raise
+            out = eff(np.ascontiguousarray(out[:1]), SR, reset=True)   # a mono plugin (ZamTube)
         if out.shape[0] == 1:
             out = np.vstack([out, out])
     return out.astype(np.float64)[:2]

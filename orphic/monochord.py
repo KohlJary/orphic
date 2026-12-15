@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import numpy as np
 
@@ -169,36 +169,151 @@ def render(r: Dict) -> str:
 # Effects: an amp or pedal learned the same way, with a guitar probe going in
 # ---------------------------------------------------------------------------
 
+class LV2Effect:
+    """An LV2 plugin (Guitarix's pedals and amps, say), run over a file with lv2apply.
+
+    Knobs are its input control ports, set as 0..1 across each port's own range so the
+    sweep is the same as for a VST3. Toggles and the enable port are left alone."""
+
+    def __init__(self, uri: str):
+        import shutil
+        import subprocess
+        if not (shutil.which("lv2apply") and shutil.which("lv2info")):
+            raise ValueError("LV2 effects need lv2apply and lv2info (lilv's tools)")
+        info = subprocess.run(["lv2info", uri], capture_output=True, text=True, timeout=60).stdout
+        if "Port 0" not in info:
+            raise ValueError(f"no LV2 plugin {uri!r}")
+        self.uri, self.name = uri, uri.rstrip("#_/").split("/")[-1].split("#")[0].strip("_")
+        self.inputs, self.knobs = 0, {}
+        for block in info.split("\tPort ")[1:]:
+            get = lambda k: next((ln.split(":", 1)[1].strip() for ln in block.splitlines()
+                                  if ln.strip().startswith(k + ":")), None)
+            if "AudioPort" in block and "InputPort" in block:
+                self.inputs += 1
+            if "ControlPort" in block and "InputPort" in block and "toggled" not in block \
+                    and "lv2core#enabled" not in block and get("Minimum") is not None:
+                lo, hi, de = float(get("Minimum")), float(get("Maximum")), float(get("Default") or get("Minimum"))
+                if hi > lo:
+                    self.knobs[get("Symbol")] = (lo, hi, de, "integer" in block or "enumeration" in block)
+        if not self.inputs:
+            raise ValueError(f"{uri!r} takes no audio in")
+
+    def raw_default(self, k):
+        lo, hi, de, _ = self.knobs[k]
+        return (de - lo) / (hi - lo)
+
+    def value(self, k, raw):
+        lo, hi, _, whole = self.knobs[k]
+        v = lo + raw * (hi - lo)
+        return round(v) if whole else v
+
+    def shown(self, k, raw):
+        return f"{self.value(k, raw):.3g}"
+
+    def __call__(self, dry, settings):
+        """Run with knobs as 0..1 across their ranges (the sweep)."""
+        return self.run(dry, {k: self.value(k, raw) for k, raw in settings.items()})
+
+    def run(self, dry, values, sr: int = 44100):
+        """Run with knobs in the plugin's own units, as a map shows them (DRIVE 0.8, LEVEL -6)."""
+        import subprocess
+        import tempfile
+        import numpy as np
+        import soundfile as sf
+        x = dry[:self.inputs] if dry.shape[0] >= self.inputs else np.vstack([dry[0]] * self.inputs)
+        with tempfile.TemporaryDirectory() as t:
+            src, dst = Path(t) / "in.wav", Path(t) / "out.wav"
+            sf.write(src, x.T, sr, subtype="FLOAT")
+            args = ["lv2apply", "-i", str(src), "-o", str(dst)]
+            for k, v in values.items():
+                if k not in self.knobs:
+                    raise ValueError(f"{self.name} has no knob {k!r} (knobs: {', '.join(self.knobs)})")
+                lo, hi, _, _ = self.knobs[k]
+                args += ["-c", k, repr(min(hi, max(lo, float(v))))]
+            r = subprocess.run(args + [self.uri], capture_output=True, text=True, timeout=120)
+            if r.returncode != 0 or not dst.exists():
+                raise ValueError(f"lv2apply failed on {self.name}: {r.stderr.strip()[:200]}")
+            y, _ = sf.read(dst, always_2d=True)
+        return y.T
+
+
+def _lv2_uri(effect: str) -> Optional[str]:
+    """An LV2 URI, or lv2:NAME matched against what lv2ls lists (gx_bossds1, say)."""
+    import subprocess
+    if effect.startswith(("http://", "https://", "urn:")):
+        return effect
+    if not effect.startswith("lv2:"):
+        return None
+    want = effect[4:].lower()
+    uris = subprocess.run(["lv2ls"], capture_output=True, text=True, timeout=60).stdout.split()
+    hits = [u for u in uris if f"/{want}#" in u.lower() or f"/{want}_#" in u.lower()] or \
+        [u for u in uris if want in u.lower()]
+    if len(hits) != 1:
+        raise ValueError(f"lv2:{want} matches {len(hits)} plugins" + (f": {', '.join(hits[:5])}" if hits else ""))
+    return hits[0]
+
+
 def map_effect(effect: str, source: Dict, out_dir: Path, steps: int = 7, top: int = 30, log=print) -> Dict:
     """Sweep each knob of an effect, one at a time from its defaults, with the same guitar
-    probe (tone.py) going in, and say what each does to the tone."""
+    probe (tone.py) going in, and say what each does to the tone. A VST3 by name or path,
+    or an LV2 plugin by URI or lv2:NAME (run through lv2apply)."""
     import numpy as np
-    from pedalboard import load_plugin
     from . import tone as T
     from .song import EFFECTS, PLUGIN_DIRS
-    path = effect if Path(effect).exists() else next(
-        (str(Path(d) / EFFECTS.get(effect.lower(), effect)) for d in PLUGIN_DIRS
-         if (Path(d) / EFFECTS.get(effect.lower(), effect)).exists()), None)
-    if not path:
-        raise ValueError(f"no effect {effect!r}")
     t0 = time.time()
-    dry = T.render_probe(source, [])
-    fx = load_plugin(path)
-    params = {k: p for k, p in fx.parameters.items() if not any(w in k.lower() for w in SKIP_WORDS)}
-    defaults = {k: p.raw_value for k, p in params.items()}
+    uri = _lv2_uri(effect)
+    if uri:
+        lv2 = LV2Effect(uri)
+        label = lv2.name
+        names = [k for k in lv2.knobs if not any(w in k.lower() for w in SKIP_WORDS)]
+        defaults = {k: lv2.raw_default(k) for k in names}
+        dry = T.render_probe(source, [])
 
-    def run(settings):
-        for k, v in defaults.items():
-            params[k].raw_value = v
-        for k, v in settings.items():
-            params[k].raw_value = v
-        a = fx(np.ascontiguousarray(dry.astype(np.float32)), 44100, reset=True)
-        a = np.vstack([a, a]) if a.shape[0] == 1 else a
-        return T.measure_tone(a.astype(np.float64))
+        def run(settings):
+            a = lv2(dry, {**defaults, **settings})
+            a = np.vstack([a, a]) if a.shape[0] == 1 else a
+            return T.measure_tone(a.astype(np.float64))
+
+        def shown(name, v):
+            return lv2.shown(name, v)
+    else:
+        from pedalboard import load_plugin
+        path = effect if Path(effect).exists() else next(
+            (str(Path(d) / EFFECTS.get(effect.lower(), effect)) for d in PLUGIN_DIRS
+             if (Path(d) / EFFECTS.get(effect.lower(), effect)).exists()), None)
+        if not path:
+            raise ValueError(f"no effect {effect!r}")
+        label = Path(path).name
+        dry = T.render_probe(source, [])
+        fx = load_plugin(path)
+        params = {k: p for k, p in fx.parameters.items() if not any(w in k.lower() for w in SKIP_WORDS)}
+        names = list(params)
+        defaults = {k: p.raw_value for k, p in params.items()}
+        mono = []
+
+        def run(settings):
+            for k, v in defaults.items():
+                params[k].raw_value = v
+            for k, v in settings.items():
+                params[k].raw_value = v
+            x = dry[:1] if mono else dry
+            try:
+                a = fx(np.ascontiguousarray(x.astype(np.float32)), 44100, reset=True)
+            except ValueError as e:
+                if mono or "channel" not in str(e):
+                    raise
+                mono.append(True)   # a mono plugin (ZamTube): one channel in, the same out both sides
+                a = fx(np.ascontiguousarray(dry[:1].astype(np.float32)), 44100, reset=True)
+            a = np.vstack([a, a]) if a.shape[0] == 1 else a
+            return T.measure_tone(a.astype(np.float64))
+
+        def shown(name, v):
+            params[name].raw_value = float(v)
+            return params[name].string_value
 
     base = run({})
     moved = {}
-    for name in params:
+    for name in names:
         eff = []
         for v in (0.0, 1.0):
             if abs(v - defaults[name]) < 1e-6:
@@ -207,18 +322,17 @@ def map_effect(effect: str, source: Dict, out_dir: Path, steps: int = 7, top: in
         if eff:
             moved[name] = len(eff)
     ranked = sorted(moved, key=lambda k: -moved[k])[:top]
-    log(f"{Path(path).name}: {len(params)} knobs, {len(moved)} change the tone; sweeping {len(ranked)}")
+    log(f"{label}: {len(names)} knobs, {len(moved)} change the tone; sweeping {len(ranked)}")
     swept = {}
     for name in ranked:
         rows = []
         for v in np.linspace(0, 1, steps):
             m = run({name: float(v)})
-            params[name].raw_value = float(v)
-            rows.append({"raw": round(float(v), 3), "shown": params[name].string_value, **m})
+            rows.append({"raw": round(float(v), 3), "shown": shown(name, float(v)), **m})
         swept[name] = rows
-    lines = [f"# {Path(path).name}: what each knob does to a guitar", "",
+    lines = [f"# {label}: what each knob does to a guitar", "",
              f"Monochord (orphic) with the tone probe ({', '.join(T.PROBE)}, chugs) from {source}. "
-             f"{len(moved)} of {len(params)} knobs change the tone from the defaults. Each line: lowest setting to "
+             f"{len(moved)} of {len(names)} knobs change the tone from the defaults. Each line: lowest setting to "
              "highest.", "", "## Default", "", ", ".join(T.words(base)), ""]
     for name, rows in swept.items():
         a_, b_ = rows[0], rows[-1]
@@ -226,7 +340,8 @@ def map_effect(effect: str, source: Dict, out_dir: Path, steps: int = 7, top: in
         lines.append(f"- **{name}** [{a_['shown']} … {b_['shown']}]: " + "; ".join(ch))
         lines.append(f"  at lowest: {', '.join(T.words(a_))}; at highest: {', '.join(T.words(b_))}")
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = {"effect": Path(path).name, "source": source, "knobs": len(params), "changes_tone": len(moved),
+    result = {"effect": label, **({"lv2": uri} if uri else {}), "source": source, "knobs": len(names),
+              "changes_tone": len(moved),
               "base": base, "swept": swept, "seconds": round(time.time() - t0, 1)}
     (out_dir / "map.json").write_text(json.dumps(result, indent=1, default=float))
     (out_dir / "map.md").write_text("\n".join(lines) + "\n")
