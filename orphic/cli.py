@@ -27,6 +27,7 @@ def main(argv=None):
     t.add_argument("--chain", default=None, help="JSON effects chain (else the instrument's fx/rig)")
     t.add_argument("-o", "--out")
     t.add_argument("--previous", help="JSON file with an earlier tone, to say what changed")
+    t.add_argument("--against", help="a record's guitar stem (audio): how this tone differs, and which mapped knobs move it closer")
     me = sub.add_parser("map-effect", help="map an effect's knobs with a guitar going in")
     me.add_argument("effect")
     me.add_argument("--source", default='{"synth": "kars"}')
@@ -187,6 +188,14 @@ def main(argv=None):
         if a.previous and Path(a.previous).exists():
             from .tone import differences
             rep["since_last_try"] = differences(json.loads(Path(a.previous).read_text()), rep["tone"])
+        if a.against:
+            from .song import resolve_chain
+            from .tone_match import against
+            try:
+                chain = json.loads(a.chain) if a.chain else resolve_chain(json.loads(a.instrument))
+                rep["against"] = against(rep["tone"], a.against, chain)
+            except (OSError, ValueError, RuntimeError) as e:
+                rep["against"] = {"error": f"{type(e).__name__}: {e}"}
         print(json.dumps(rep, default=float))
         return
     if a.cmd == "map-effect":
