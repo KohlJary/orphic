@@ -61,8 +61,56 @@ def main(argv=None):
     sp.add_argument("--says", help="save: what room it is, in your words")
     sp.add_argument("--numbers", help='save: JSON, like {"size": 0.8, "walls_ms": 40}; anything left out comes from '
                                       'the built-in of the same name, or else from room')
+    bo = sub.add_parser("booth", help="the booth: a guide from a brief, and takes scored against it (booth.py)")
+    bo.add_argument("op", choices=["guide", "lyrics", "score", "comp"])
+    bo.add_argument("brief", help="the brief (YAML or JSON): style, bpm, lines with delivery, words, notes")
+    bo.add_argument("--voice", help="guide: the Piper voice (.onnx) that sings the guide")
+    bo.add_argument("--out", help="guide/comp: where to write the WAV")
+    bo.add_argument("--takes", nargs="*", default=[], help="score/comp: the take WAVs, in order")
+    bo.add_argument("--picks", help='comp: JSON {bar: take index}; "best" takes each bar from the take that hit '
+                                    'most of it')
+    bo.add_argument("--no-isolate", action="store_true", help="score: don't pull the lead out of the mix first")
     a = ap.parse_args(argv)
     log = lambda s: print(s, file=sys.stderr, flush=True)
+    if a.cmd == "booth":
+        import json
+        from . import booth
+        try:
+            brief = booth.load(a.brief)
+            if a.op == "lyrics":
+                print(json.dumps({"lyrics": booth.lyrics(brief), "style": brief.style}))
+            elif a.op == "guide":
+                import soundfile as sf
+                if not a.voice or not a.out:
+                    raise ValueError("guide needs --voice and --out")
+                y, sr = booth.guide(brief, a.voice)
+                sf.write(a.out, y, sr)
+                print(json.dumps({"guide": a.out, "seconds": round(len(y) / sr, 2), "notes": len(brief.notes)}))
+            elif a.op == "score":
+                out = []
+                for t in a.takes:
+                    y, sr = booth.read_audio(t)
+                    r = booth.score(brief, y, sr, isolate=not a.no_isolate)
+                    out.append({"take": t, **r, "misses": booth.misses(r)})
+                print(json.dumps({"takes": out}))
+            else:
+                import soundfile as sf
+                if not a.takes or not a.out:
+                    raise ValueError("comp needs --takes and --out")
+                audio = [booth.read_audio(t) for t in a.takes]
+                sr = audio[0][1]
+                if any(r != sr for _, r in audio):
+                    raise ValueError("comp needs takes at one sample rate")
+                if a.picks == "best":
+                    picks = booth.best_bars([booth.score(brief, y, r) for y, r in audio])
+                else:
+                    picks = {int(k): int(v) for k, v in json.loads(a.picks or "{}").items()}
+                y = booth.comp(brief, [y for y, _ in audio], sr, picks)
+                sf.write(a.out, y.T, sr)
+                print(json.dumps({"comp": a.out, "picks": picks}))
+        except (ValueError, OSError) as e:
+            print(json.dumps({"error": str(e)})); sys.exit(2)
+        return
     if a.cmd == "check-chain":
         import json
         from .song import SongError, check_chain
