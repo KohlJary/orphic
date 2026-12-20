@@ -39,7 +39,8 @@ def main(argv=None):
     c.add_argument("--riff", help="song notation")
     c.add_argument("--notes", help="JSON list of notes: bar, beat, pitch, len, vel, pm")
     c.add_argument("--meter", type=int, default=4)
-    c.add_argument("--bars", help="read/engrave: a bar or range, like 3 or 1-4")
+    c.add_argument("--bars", help="read/engrave: a bar or range, like 3 or 1-4; write: rewrite only those "
+                                  "bars of the clip, the new part written from its own bar 1")
     c.add_argument("--file", help="import: a .mid file")
     c.add_argument("--track", help="import: one named track of it")
     rp = sub.add_parser("reaper", help="build a song as a Reaper session (session.rpp) and render it")
@@ -184,6 +185,11 @@ def main(argv=None):
                     notes = C.from_notes(json.loads(a.notes), a.meter)
                 else:
                     raise C.ClipError("write needs a riff (notation) or notes")
+                if a.bars:
+                    if not path.exists():
+                        raise C.ClipError(f"no clip {name!r} to edit; write it whole first")
+                    first, last = C.bar_range(a.bars)
+                    notes = C.replace_bars(C.load(path), notes, first, last, a.meter)
                 if not notes:
                     raise C.ClipError("that clip has no notes")
                 C.save(notes, path, a.meter)
@@ -209,9 +215,13 @@ def main(argv=None):
                               last if a.bars else None)
                 print(json.dumps({"clip": name, **rep, "dir": str(Path(a.dir) / "clips" / "engraved")}))
                 return
-            if a.op != "read":
+            if a.op == "write" and a.bars:
+                first, last = C.bar_range(a.bars)
+                last = min(last, nb)
+            elif a.op != "read":
                 first, last = 1, min(nb, 4)
             print(json.dumps({"clip": name, "file": str(path), "bars": nb, "notes": len(notes),
+                              **({"edited": f"bars {a.bars}"} if a.op == "write" and a.bars else {}),
                               "roll": C.roll(notes, a.meter, first, last),
                               "as_notation": C.to_notation(notes, a.meter),
                               "use_it": f"in a song section: <instrument>: {{clip: {name}}}"}))

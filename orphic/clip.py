@@ -12,6 +12,11 @@ She writes a clip either in the song notation ("[E2 B2 E3]/0.25pm ... | ...") or
 
 and reads it back as a piano roll, a bar at a time: one row per pitch, one column per
 sixteenth, so what's there and what's silent are both plain to see.
+
+To change part of a clip she rewrites just those bars (`replace_bars`): the new part is
+written from its own bar 1, as any clip is, and goes in at the first bar of the range.
+Everything outside the range stays as it was; a note that rings into the range from
+before it is cut where the range starts.
 """
 from __future__ import annotations
 
@@ -132,6 +137,40 @@ def load(path: Path, track: Optional[str] = None) -> List[Note]:
                 a, v = on.pop((m.channel, m.note))
                 out.append(Note(a / tpb, max(1, now - a) / tpb, m.note, v, m.channel == PM_CHANNEL))
     return sorted(out, key=lambda n: (n.start, n.midi))
+
+
+def bar_range(text: str) -> tuple:
+    """(first, last) from "3" or "2-4"."""
+    import re
+    m = re.match(r"^\s*(\d+)\s*(?:-\s*(\d+))?\s*$", str(text or ""))
+    if not m:
+        raise ClipError(f"bars is a bar or a range, like 3 or 2-4, not {text!r}")
+    first, last = int(m.group(1)), int(m.group(2) or m.group(1))
+    if first < 1 or last < first:
+        raise ClipError(f"bars {text!r}: from bar 1, and the range runs forward")
+    return first, last
+
+
+def replace_bars(old: List[Note], new: List[Note], first: int, last: int, meter: int = 4) -> List[Note]:
+    """The clip with bars first..last rewritten as `new` (written from its own bar 1). The
+    new part has to fit the range; a range past the clip's end extends it."""
+    span = (last - first + 1) * meter
+    a, b = (first - 1) * meter, last * meter
+    if new and max(n.start + n.length for n in new) > span + 1e-6:
+        raise ClipError(f"the new part runs {bars_of(new, meter)} bars; bars {first}-{last} hold "
+                        f"{last - first + 1}")
+    if old and first > bars_of(old, meter) + 1:
+        raise ClipError(f"the clip has {bars_of(old, meter)} bars; to add bars, start at bar "
+                        f"{bars_of(old, meter) + 1}")
+    kept = []
+    for n in old:
+        if a - 1e-9 <= n.start < b - 1e-9:
+            continue                                   # starts in the range: replaced
+        if n.start < a and n.start + n.length > a + 1e-9:
+            n = Note(n.start, a - n.start, n.midi, n.vel, n.pm)   # rang into the range: cut there
+        kept.append(n)
+    moved = [Note(n.start + a, n.length, n.midi, n.vel, n.pm) for n in new]
+    return sorted(kept + moved, key=lambda n: (n.start, n.midi))
 
 
 def bars_of(notes: List[Note], meter: int = 4) -> int:
