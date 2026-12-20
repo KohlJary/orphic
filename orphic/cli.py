@@ -62,6 +62,11 @@ def main(argv=None):
     sp.add_argument("--says", help="save: what room it is, in your words")
     sp.add_argument("--numbers", help='save: JSON, like {"size": 0.8, "walls_ms": 40}; anything left out comes from '
                                       'the built-in of the same name, or else from room')
+    vo = sub.add_parser("vocal", help="measure a vocal take: dry, through a chain, against a reference (vocal.py)")
+    vo.add_argument("take", help="the vocal (audio)")
+    vo.add_argument("--chain", help="JSON: effects in order, like a rig's (EQ, deesser, compressor, reverb...)")
+    vo.add_argument("--against", help="a reference vocal stem (audio), Acousmatic's lead stem, say")
+    vo.add_argument("--out", help="with --chain: where to write the take through it (WAV)")
     bo = sub.add_parser("booth", help="the booth: a guide from a brief, and takes scored against it (booth.py)")
     bo.add_argument("op", choices=["guide", "lyrics", "score", "comp"])
     bo.add_argument("brief", help="the brief (YAML or JSON): style, bpm, lines with delivery, words, notes")
@@ -73,6 +78,15 @@ def main(argv=None):
     bo.add_argument("--no-isolate", action="store_true", help="score: don't pull the lead out of the mix first")
     a = ap.parse_args(argv)
     log = lambda s: print(s, file=sys.stderr, flush=True)
+    if a.cmd == "vocal":
+        import json
+        from .song import SongError
+        from .vocal import run as vocal_run
+        try:
+            print(json.dumps(vocal_run(a.take, json.loads(a.chain) if a.chain else None, a.against, a.out)))
+        except (SongError, ValueError, OSError) as e:
+            print(json.dumps({"error": f"{type(e).__name__}: {e}"})); sys.exit(2)
+        return
     if a.cmd == "booth":
         import json
         from . import booth

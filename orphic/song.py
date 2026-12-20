@@ -99,14 +99,16 @@ SYNTHS = {"vitalium": "vitalium.vst3", "nekobi": "Nekobi.vst3", "surge": "Surge 
           "kars": "Kars.vst3"}
 EFFECTS = {"swankyamp": "SwankyAmp.vst3", "zamtube": "ZamTube.vst3"}
 BUILTIN_FX = ("distortion", "compressor", "reverb", "chorus", "delay", "gain", "highpass", "lowpass", "noisegate",
-              "convolution", "phaser", "bitcrush", "ladderfilter", "peak", "lowshelf", "highshelf")
+              "convolution", "phaser", "bitcrush", "ladderfilter", "peak", "lowshelf", "highshelf", "deesser")
 
 
 def builtin_fx():
     """pedalboard's effects by the names a chain uses. peak, lowshelf and highshelf are the EQ
-    (cutoff_frequency_hz, gain_db, q): a cut at 300 Hz, a lift at 4 kHz, air above 10 kHz."""
+    (cutoff_frequency_hz, gain_db, q): a cut at 300 Hz, a lift at 4 kHz, air above 10 kHz.
+    deesser is Orphic's own (orphic/vocal.py)."""
     import pedalboard as pb
-    return {"distortion": pb.Distortion, "compressor": pb.Compressor, "reverb": pb.Reverb, "chorus": pb.Chorus,
+    from .vocal import DeEsser
+    return {"deesser": DeEsser, "distortion": pb.Distortion, "compressor": pb.Compressor, "reverb": pb.Reverb, "chorus": pb.Chorus,
             "delay": pb.Delay, "gain": pb.Gain, "highpass": pb.HighpassFilter, "lowpass": pb.LowpassFilter,
             "noisegate": pb.NoiseGate, "convolution": pb.Convolution, "phaser": pb.Phaser, "bitcrush": pb.Bitcrush,
             "ladderfilter": pb.LadderFilter, "peak": pb.PeakFilter, "lowshelf": pb.LowShelfFilter,
