@@ -99,7 +99,18 @@ SYNTHS = {"vitalium": "vitalium.vst3", "nekobi": "Nekobi.vst3", "surge": "Surge 
           "kars": "Kars.vst3"}
 EFFECTS = {"swankyamp": "SwankyAmp.vst3", "zamtube": "ZamTube.vst3"}
 BUILTIN_FX = ("distortion", "compressor", "reverb", "chorus", "delay", "gain", "highpass", "lowpass", "noisegate",
-              "convolution", "phaser", "bitcrush", "ladderfilter")
+              "convolution", "phaser", "bitcrush", "ladderfilter", "peak", "lowshelf", "highshelf")
+
+
+def builtin_fx():
+    """pedalboard's effects by the names a chain uses. peak, lowshelf and highshelf are the EQ
+    (cutoff_frequency_hz, gain_db, q): a cut at 300 Hz, a lift at 4 kHz, air above 10 kHz."""
+    import pedalboard as pb
+    return {"distortion": pb.Distortion, "compressor": pb.Compressor, "reverb": pb.Reverb, "chorus": pb.Chorus,
+            "delay": pb.Delay, "gain": pb.Gain, "highpass": pb.HighpassFilter, "lowpass": pb.LowpassFilter,
+            "noisegate": pb.NoiseGate, "convolution": pb.Convolution, "phaser": pb.Phaser, "bitcrush": pb.Bitcrush,
+            "ladderfilter": pb.LadderFilter, "peak": pb.PeakFilter, "lowshelf": pb.LowShelfFilter,
+            "highshelf": pb.HighShelfFilter}
 SOUNDFONT = os.environ.get("ORPHIC_SOUNDFONT", "/usr/share/soundfonts/FluidR3_GM.sf2")
 SFZ_DIR = Path(os.environ.get("ORPHIC_SFZ_DIR", Path.home() / "acousmatic-data" / "guitar"))
 # sampled instruments: name -> folder under SFZ_DIR holding one .sfz (with its license)
@@ -885,11 +896,7 @@ def check_chain(chain) -> None:
     if not isinstance(chain, list) or not chain:
         raise SongError("a chain is a list of effects")
     import inspect
-    import pedalboard as pb
-    built = {"distortion": pb.Distortion, "compressor": pb.Compressor, "reverb": pb.Reverb, "chorus": pb.Chorus,
-             "delay": pb.Delay, "gain": pb.Gain, "highpass": pb.HighpassFilter, "lowpass": pb.LowpassFilter,
-             "noisegate": pb.NoiseGate, "convolution": pb.Convolution, "phaser": pb.Phaser, "bitcrush": pb.Bitcrush,
-             "ladderfilter": pb.LadderFilter}
+    built = builtin_fx()
     for i, fx in enumerate(chain, 1):
         if not isinstance(fx, dict):
             raise SongError(f"effect {i} isn't an object")
@@ -897,7 +904,7 @@ def check_chain(chain) -> None:
             kind = str(fx["builtin"]).lower()
             if kind not in built:
                 raise SongError(f"effect {i}: no built-in {kind!r}; built-ins: {', '.join(built)} "
-                                "(an EQ is highpass/lowpass, or the amp's own tone knobs)")
+                                "(EQ: peak, lowshelf, highshelf, highpass, lowpass)")
             try:
                 ok = set(inspect.signature(built[kind].__init__).parameters) - {"self"}
             except (TypeError, ValueError):
@@ -939,11 +946,7 @@ def apply_fx(a: np.ndarray, chain) -> np.ndarray:
     chorus, gain, highpass, lowpass, noisegate, convolution for a cabinet IR, ...)."""
     if not chain:
         return a
-    import pedalboard as pb
-    built = {"distortion": pb.Distortion, "compressor": pb.Compressor, "reverb": pb.Reverb, "chorus": pb.Chorus,
-             "delay": pb.Delay, "gain": pb.Gain, "highpass": pb.HighpassFilter, "lowpass": pb.LowpassFilter,
-             "noisegate": pb.NoiseGate, "convolution": pb.Convolution, "phaser": pb.Phaser, "bitcrush": pb.Bitcrush,
-             "ladderfilter": pb.LadderFilter}
+    built = builtin_fx()
     out = np.ascontiguousarray(a.astype(np.float32))
     for fx in chain:
         fx = dict(fx)
