@@ -193,7 +193,5 @@ def open_synth(path: str, patch_file: Optional[str] = None, preset: Optional[str
             label, vals = read_patch(patch_file, preset)
             return LV2Synth(uri, vals, label)
         return LV2Synth(uri)
-    if patch_file:
-        raise ValueError("starting from a patch works for LV2 synths (amsynth, Helm) so far, not VST3")
     from .host import Synth
-    return Synth(path)
+    return Synth(path, patch_file, preset)   # VST3: a Surge .fxp or a .vstpreset, or a folder and --preset

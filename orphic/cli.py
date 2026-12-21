@@ -16,8 +16,9 @@ def main(argv=None):
                    help="on a synth already mapped into -o: find knobs that only work with a switch on")
     m.add_argument("--budget", type=int, default=4000, help="--interactions: the most renders to spend")
     m.add_argument("--patch", help="start from this patch instead of the default (LV2: a Helm .helm file or an "
-                                   "amsynth .bank with --preset)")
-    m.add_argument("--preset", help="--patch: which preset of a bank, by name")
+                                   "amsynth .bank with --preset; VST3: a Surge .fxp or a .vstpreset, or a "
+                                   "folder of them with --preset)")
+    m.add_argument("--preset", help="--patch: which preset of a bank, or which patch in a folder, by name")
     r = sub.add_parser("render", help="render a song file, and (with --listen) hear it back")
     r.add_argument("song")
     r.add_argument("-o", "--out")

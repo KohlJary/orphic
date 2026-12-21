@@ -57,6 +57,7 @@ Some plugins talk on the way out: Nekobi prints `assertion failure: "! fIsActive
 | `orphic noodle` | a riff on loop, heard back fast |
 | `orphic tone [--against STEM]` | a guitar through a rig, measured; against a record's guitar stem, the gap and the knobs that close it |
 | `orphic monochord SYNTH` / `orphic map-effect FX` | learn what every knob does (FX: a VST3, or an LV2 plugin as `lv2:gx_bossds1` or its URI) |
+| `orphic monochord SYNTH --patch P [--preset NAME]` | the same, from a starting patch: a Helm `.helm` or an amsynth bank preset (LV2), a Surge `.fxp` or a `.vstpreset` (VST3), or a folder of them and the patch's name |
 | `orphic check-chain` | check an effects chain before you save it |
 
 ## How good is it

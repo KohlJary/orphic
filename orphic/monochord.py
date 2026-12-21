@@ -31,12 +31,32 @@ SKIP_WORDS = ("bypass", "midi", "program", "preset", "bpm", "beats_per_minute", 
               "polyphony", "voice_count", "mpe", "oversampl", "pitch_bend_range", "legato", "portamento_type")
 
 
-def _effect(base: Dict, other: Dict) -> Dict[str, float]:
-    return {k: v for k, v in change(base, other).items() if v >= 1.0}
+def _effect(base: Dict, other: Dict, floor: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    floor = floor or {}
+    return {k: v for k, v in change(base, other).items() if v >= max(1.0, floor.get(k, 0.0))}
+
+
+REPEATS = 8
+
+
+def noise_floor(s: Synth, base: Dict, probe=HELD, under: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    """What the patch does on its own: the same render repeated, measured against the base.
+    Some patches aren't repeatable (Surge's default: its resonant peak flips between two
+    readings), and without this every knob was credited with the flip (765 of 766 knobs
+    "changed the sound"). A change counts only past twice the most a repeat moved, and
+    screen() also asks for it twice."""
+    worst: Dict[str, float] = {}
+    for _ in range(REPEATS):
+        for k, v in change(base, measure(s.render(probe, under), probe.hold)).items():
+            worst[k] = max(worst.get(k, 0.0), v)
+    return {k: round(2 * v, 3) for k, v in worst.items() if v >= 0.25}
 
 
 def screen(s: Synth, probe=HELD, log=print) -> Dict[str, Dict]:
     base = measure(s.render(probe), probe.hold)
+    floor = noise_floor(s, base, probe)
+    if floor:
+        log(f"  the patch moves on its own in {', '.join(sorted(floor))}; changes there count only past that")
     moved = {}
     names = [n for n in s.params if not any(w in n.lower() for w in SKIP_WORDS)]
     for i, name in enumerate(names):
@@ -45,13 +65,17 @@ def screen(s: Synth, probe=HELD, log=print) -> Dict[str, Dict]:
             if abs(v - s.defaults[name]) < 1e-6:
                 continue
             m = measure(s.render(probe, {name: v}), probe.hold)
-            for k, x in _effect(base, m).items():
+            got = _effect(base, m, floor)
+            if got:   # confirmed by a second render, so one stray render can't count
+                again = _effect(base, measure(s.render(probe, {name: v}), probe.hold), floor)
+                got = {k: min(x, again[k]) for k, x in got.items() if k in again}
+            for k, x in got.items():
                 eff[k] = max(eff.get(k, 0), x)
         if eff:
             moved[name] = eff
         if (i + 1) % 100 == 0:
             log(f"  screened {i + 1}/{len(names)}; {len(moved)} change the sound")
-    return {"base": base, "moved": moved, "screened": len(names)}
+    return {"base": base, "moved": moved, "screened": len(names), "noise_floor": floor}
 
 
 def sweep(s: Synth, name: str, steps: int = 7, probe=HELD, under: Optional[Dict[str, float]] = None) -> List[Dict]:
@@ -140,11 +164,12 @@ def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print
     for name, _ in ranked[: min(12, top, len(ranked))]:   # only what was swept (top can be under 12)
         swept[name]["low"] = sweep(s, name, steps, probe=LOW)
     result = {"synth": label, "path": path, "parameters": len(s.params), "screened": sc["screened"],
-              "base": sc["base"], "changes_sound": len(ranked), "swept": swept,
+              "base": sc["base"], "noise_floor": sc["noise_floor"], "changes_sound": len(ranked), "swept": swept,
               "still_from_default": [n for n in s.params if n not in sc["moved"]][:2000],
               "probes": {"held": HELD.name, "low": LOW.name}, "seconds": round(time.time() - t0, 1)}
     if getattr(s, "patch_name", None):
-        result.update({"patch": s.patch_name, "patch_file": str(patch_file), "preset": preset})
+        result.update({"patch": s.patch_name, "patch_file": str(getattr(s, "patch_file", None) or patch_file),
+                       "preset": preset})
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "map.json").write_text(json.dumps(result, indent=1, default=float))
     (out_dir / "map.md").write_text(render(result))
@@ -184,13 +209,14 @@ def interactions(s: Synth, mapped: Dict, steps: int = 7, budget: int = 4000, log
         if not cands:
             continue
         on = 1.0 if s.defaults[sw] < 0.5 else 0.0
-        need = 1 + 2 * len(cands)
+        need = 1 + REPEATS + 2 * len(cands)
         if renders + need > budget:
             cut = sw
             break
         under = {sw: on}
         base = measure(s.render(HELD, under), HELD.hold)
-        renders += 1
+        floor = noise_floor(s, base, HELD, under)
+        renders += 1 + REPEATS
         try:
             p = s.params[sw]
             p.raw_value = on
@@ -204,7 +230,7 @@ def interactions(s: Synth, mapped: Dict, steps: int = 7, budget: int = 4000, log
             for v in (0.0, 1.0):
                 m = measure(s.render(HELD, {**under, n: v}), HELD.hold)
                 renders += 1
-                for k, x in _effect(base, m).items():
+                for k, x in _effect(base, m, floor).items():
                     eff[k] = max(eff.get(k, 0), x)
             if eff:
                 woke.append((n, eff))
@@ -266,8 +292,11 @@ def render(r: Dict) -> str:
     L = [f"# {r['synth']}: how it works" + (f", from {start}" if r.get("patch") else ""), "",
          f"Monochord map (orphic). {r['parameters']} parameters; from {start}, {r['changes_sound']} of the "
          f"{r['screened']} screened change the sound (the rest belong to parts that are off, or do their work only "
-         "in other patches). Each that does was swept end to end on a held C4; the strongest also on a short C2.", "",
-         f"## {start[0].upper() + start[1:]}", "",
+         "in other patches). Each that does was swept end to end on a held C4; the strongest also on a short C2.", ""]
+    if r.get("noise_floor"):
+        L += [f"The patch isn't quite the same twice: repeated untouched, it moved in {', '.join(sorted(r['noise_floor']))}. "
+              "A knob was counted only for a change past twice that.", ""]
+    L += [f"## {start[0].upper() + start[1:]}", "",
          f"Pitch {_fmt('f0_hz', b.get('f0_hz'))} Hz, brightness {_fmt('brightness_hz', b.get('brightness_hz'))} Hz, "
          f"noise {b.get('noise')}, harmonicity {b.get('harmonicity')}, attack {b.get('attack_ms')} ms, sustain "
          f"{b.get('sustain')}, release {b.get('release_ms')} ms, width {b.get('width')}.", "",

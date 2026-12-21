@@ -96,8 +96,9 @@ def test_a_patch_is_where_every_render_starts(tmp_path):
     turned = measure(soft.render(HELD, {"amp_attack": 0.0}), HELD.hold)
     assert turned["attack_ms"] < b["attack_ms"] / 5 and turned["brightness_hz"] < a["brightness_hz"], \
         "a knob turned from the patch keeps the rest of the patch"
-    with pytest.raises(ValueError, match="not VST3"):
-        open_synth("/nope/Surge XT.vst3", str(bank), "Soft Pad")
+    from orphic.host import load_vst3_patch
+    with pytest.raises(ValueError, match="not an .fxp"):   # a VST3 takes .fxp/.vstpreset (test_vst3_patch), not a bank
+        load_vst3_patch(object(), bank)
 
 
 # In a song (Plans 35ca212d): an instrument on amsynth or Helm, knobs in its own units.
