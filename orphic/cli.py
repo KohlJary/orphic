@@ -8,7 +8,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="orphic")
     sub = ap.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("monochord", help="map a synth by sweeping its knobs")
-    m.add_argument("plugin")
+    m.add_argument("plugin", help="a VST3 synth (path), or an LV2 instrument by URI or lv2:NAME (amsynth, helm)")
     m.add_argument("-o", "--out")
     m.add_argument("--top", type=int, default=60)
     m.add_argument("--steps", type=int, default=7)
@@ -297,7 +297,8 @@ def main(argv=None):
         return
     if a.cmd == "monochord":
         from .monochord import add_interactions, map_synth
-        out = Path(a.out) if a.out else Path("maps") / Path(a.plugin).stem
+        stem = a.plugin[4:] if a.plugin.startswith("lv2:") else Path(a.plugin).stem
+        out = Path(a.out) if a.out else Path("maps") / stem
         if a.interactions:
             add_interactions(a.plugin, out, steps=a.steps, budget=a.budget, log=log)
         else:

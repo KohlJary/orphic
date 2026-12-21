@@ -123,9 +123,11 @@ def _numeric(vals):
 
 
 def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print) -> Dict:
+    from .lv2synth import open_synth
     t0 = time.time()
-    s = Synth(path)
-    log(f"{Path(path).name}: {len(s.params)} parameters")
+    s = open_synth(path)
+    label = getattr(s, "name", None) or Path(path).name
+    log(f"{label}: {len(s.params)} parameters")
     sc = screen(s, log=log)
     ranked = sorted(sc["moved"].items(), key=lambda kv: -sum(min(v, 10) for v in kv[1].values()))
     log(f"  {len(ranked)} of {sc['screened']} change the sound from the default patch; sweeping the top {min(top, len(ranked))}")
@@ -133,9 +135,9 @@ def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print
     for name, eff in ranked[:top]:
         swept[name] = {"effects": eff, "held": sweep(s, name, steps), "low": None}
     # the strongest few, on a short low note too (plucks, envelopes)
-    for name, _ in ranked[: min(12, len(ranked))]:
+    for name, _ in ranked[: min(12, top, len(ranked))]:   # only what was swept (top can be under 12)
         swept[name]["low"] = sweep(s, name, steps, probe=LOW)
-    result = {"synth": Path(path).name, "path": path, "parameters": len(s.params), "screened": sc["screened"],
+    result = {"synth": label, "path": path, "parameters": len(s.params), "screened": sc["screened"],
               "base": sc["base"], "changes_sound": len(ranked), "swept": swept,
               "still_from_default": [n for n in s.params if n not in sc["moved"]][:2000],
               "probes": {"held": HELD.name, "low": LOW.name}, "seconds": round(time.time() - t0, 1)}
@@ -241,8 +243,9 @@ def add_interactions(path: str, out_dir: Path, steps: int = 7, budget: int = 400
     if not mp.exists():
         raise FileNotFoundError(f"no map in {out_dir}; map the synth first")
     mapped = json.loads(mp.read_text())
+    from .lv2synth import open_synth
     t0 = time.time()
-    s = Synth(path)
+    s = open_synth(path)
     ix = interactions(s, mapped, steps=steps, budget=budget, log=log)
     ix["seconds"] = round(time.time() - t0, 1)
     mapped["interactions"] = ix

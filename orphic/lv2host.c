@@ -17,6 +17,13 @@
  * numpy and nothing else is needed.
  *
  *   orphic-lv2host URI IN.f32 OUT.f32 CHANNELS_IN RATE [-c SYMBOL VALUE]... [--preroll N]
+ *                  [--midi EVENTS.txt] [--frames N]
+ *
+ * An instrument (amsynth, Helm): --midi gives a text file of MIDI events, one per line,
+ * "FRAME STATUS DATA1 DATA2" (frames from the start of the output, after the preroll),
+ * written into the plugin's MIDI input (the first Atom input that takes midi:MidiEvent)
+ * in the block each falls in. With CHANNELS_IN 0 there's no audio in: IN.f32 is ignored
+ * and --frames says how long the output is.
  *
  * --preroll N runs N frames of silence first (default one second) so a plugin that sets
  * itself up through its worker is ready before the audio starts. The output has exactly
@@ -25,8 +32,10 @@
  */
 #include <lilv/lilv.h>
 #include <lv2/atom/atom.h>
+#include <lv2/atom/util.h>
 #include <lv2/buf-size/buf-size.h>
 #include <lv2/core/lv2.h>
+#include <lv2/midi/midi.h>
 #include <lv2/options/options.h>
 #include <lv2/urid/urid.h>
 #include <lv2/worker/worker.h>
@@ -97,6 +106,8 @@ int main(int argc, char **argv) {
     int ch_in_file = atoi(argv[4]);
     double rate = atof(argv[5]);
     long preroll = (long)rate;
+    const char *midi_p = NULL;
+    long want_frames = -1;
 
     LilvWorld *world = lilv_world_new();
     lilv_world_load_all(world);
@@ -109,6 +120,7 @@ int main(int argc, char **argv) {
     LilvNode *atom = lilv_new_uri(world, LV2_ATOM__AtomPort);
     LilvNode *cv = lilv_new_uri(world, LV2_CORE__CVPort);
     LilvNode *input = lilv_new_uri(world, LV2_CORE__InputPort);
+    LilvNode *midi_ev = lilv_new_uri(world, LV2_MIDI__MidiEvent);
 
     uint32_t np = lilv_plugin_get_num_ports(plug);
     float *values = calloc(np, sizeof(float));
@@ -119,6 +131,8 @@ int main(int argc, char **argv) {
 
     for (int i = 6; i < argc; i++) {
         if (!strcmp(argv[i], "--preroll") && i + 1 < argc) { preroll = atol(argv[++i]); continue; }
+        if (!strcmp(argv[i], "--midi") && i + 1 < argc) { midi_p = argv[++i]; continue; }
+        if (!strcmp(argv[i], "--frames") && i + 1 < argc) { want_frames = atol(argv[++i]); continue; }
         if (!strcmp(argv[i], "-c") && i + 2 < argc) {
             LilvNode *sym = lilv_new_string(world, argv[i + 1]);
             const LilvPort *p = lilv_plugin_get_port_by_symbol(plug, sym);
@@ -164,6 +178,8 @@ int main(int argc, char **argv) {
     uint32_t atom_ix[64], n_atom = 0;
     int atom_is_in[64];
     LV2_URID seq_type = map_uri(NULL, LV2_ATOM__Sequence), chunk_type = map_uri(NULL, LV2_ATOM__Chunk);
+    LV2_URID midi_type = map_uri(NULL, LV2_MIDI__MidiEvent);
+    long midi_port = -1;
     for (uint32_t i = 0; i < np && i < 64; i++) {
         const LilvPort *p = lilv_plugin_get_port_by_index(plug, i);
         int is_in = lilv_port_is_a(plug, p, input);
@@ -180,21 +196,50 @@ int main(int argc, char **argv) {
             atoms[i] = calloc(1, ATOM_CAP);
             atom_ix[n_atom] = i;
             atom_is_in[n_atom++] = is_in;
+            if (is_in && midi_port < 0 && lilv_port_supports_event(plug, p, midi_ev)) midi_port = i;
             lilv_instance_connect_port(inst, i, atoms[i]);
         } else {
             lilv_instance_connect_port(inst, i, NULL);
         }
     }
-    if (!n_ain || !n_aout) die("the plugin needs audio in and out");
+    if (!n_aout) die("the plugin has no audio out");
+    if (!n_ain && !midi_p) die("the plugin takes no audio in; an instrument needs --midi");
+    if (midi_p && midi_port < 0) die("--midi, but the plugin has no MIDI input");
 
-    FILE *fi = fopen(in_p, "rb");
-    if (!fi) die("can't read the input");
-    fseek(fi, 0, SEEK_END);
-    long frames = ftell(fi) / (long)sizeof(float) / ch_in_file;
-    fseek(fi, 0, SEEK_SET);
-    float *in = malloc(sizeof(float) * frames * ch_in_file + 1);
-    if (fread(in, sizeof(float), frames * ch_in_file, fi) != (size_t)(frames * ch_in_file)) die("short read");
-    fclose(fi);
+    /* MIDI events, if any: frame, status, data1, data2. */
+    long n_ev = 0, *ev_frame = NULL;
+    uint8_t (*ev_msg)[3] = NULL;
+    if (midi_p) {
+        FILE *fm = fopen(midi_p, "r");
+        if (!fm) die("can't read the MIDI events");
+        long fr;
+        unsigned b0, b1, b2;
+        while (fscanf(fm, "%ld %u %u %u", &fr, &b0, &b1, &b2) == 4) {
+            ev_frame = realloc(ev_frame, (n_ev + 1) * sizeof(long));
+            ev_msg = realloc(ev_msg, (n_ev + 1) * sizeof(*ev_msg));
+            ev_frame[n_ev] = fr;
+            ev_msg[n_ev][0] = (uint8_t)b0; ev_msg[n_ev][1] = (uint8_t)b1; ev_msg[n_ev][2] = (uint8_t)b2;
+            n_ev++;
+        }
+        fclose(fm);
+    }
+
+    long frames;
+    float *in;
+    if (ch_in_file > 0) {
+        FILE *fi = fopen(in_p, "rb");
+        if (!fi) die("can't read the input");
+        fseek(fi, 0, SEEK_END);
+        frames = ftell(fi) / (long)sizeof(float) / ch_in_file;
+        fseek(fi, 0, SEEK_SET);
+        in = malloc(sizeof(float) * frames * ch_in_file + 1);
+        if (fread(in, sizeof(float), frames * ch_in_file, fi) != (size_t)(frames * ch_in_file)) die("short read");
+        fclose(fi);
+    } else {
+        if (want_frames <= 0) die("with no audio in, say how long with --frames");
+        frames = want_frames;
+        in = NULL;
+    }
     float *out = calloc(frames * n_aout + 1, sizeof(float));
 
     lilv_instance_activate(inst);
@@ -203,11 +248,23 @@ int main(int argc, char **argv) {
         uint32_t n = (uint32_t)((total - pos) < BLOCK ? (total - pos) : BLOCK);
         for (uint32_t a = 0; a < n_atom; a++) {
             LV2_Atom_Sequence *s = atoms[atom_ix[a]];
-            if (atom_is_in[a]) {  /* an empty sequence */
+            if (atom_is_in[a]) {  /* an empty sequence, then any MIDI that falls in this block */
                 s->atom.size = sizeof(LV2_Atom_Sequence_Body);
                 s->atom.type = seq_type;
                 s->body.unit = 0;
                 s->body.pad = 0;
+                if ((long)atom_ix[a] == midi_port)
+                    for (long e = 0; e < n_ev; e++) {
+                        long rel = ev_frame[e] + preroll - pos;
+                        if (rel < 0 || rel >= (long)n) continue;
+                        struct { LV2_Atom_Event ev; uint8_t msg[3]; } m;
+                        m.ev.time.frames = rel;
+                        m.ev.body.type = midi_type;
+                        m.ev.body.size = 3;
+                        memcpy(m.msg, ev_msg[e], 3);
+                        if (!lv2_atom_sequence_append_event(s, ATOM_CAP - sizeof(LV2_Atom), &m.ev))
+                            die("too many MIDI events in one block");
+                    }
             } else {               /* room to write into */
                 s->atom.size = ATOM_CAP - sizeof(LV2_Atom);
                 s->atom.type = chunk_type;
@@ -216,7 +273,7 @@ int main(int argc, char **argv) {
         for (int c = 0; c < n_ain; c++)
             for (uint32_t k = 0; k < n; k++) {
                 long f = pos + k - preroll;
-                abuf[ain[c]][k] = f < 0 ? 0.0f : in[f * ch_in_file + (c < ch_in_file ? c : 0)];
+                abuf[ain[c]][k] = (f < 0 || !in) ? 0.0f : in[f * ch_in_file + (c < ch_in_file ? c : 0)];
             }
         lilv_instance_run(inst, n);
         deliver();
