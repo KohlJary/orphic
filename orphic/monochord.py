@@ -8,11 +8,16 @@ every render is measured. The map says, per parameter, what it does to the sound
 how (steadily, in steps, only at one end), and which parameters matter most.
 
 What a parameter does depends on the patch it's turned in: this map is from the
-default patch. Other starting patches are a later pass.
+default patch. Other starting patches are a later pass. Interactions are a second pass
+(`interactions`, `orphic monochord --interactions`): a knob that does nothing from the
+default patch can come alive once its section's switch is on (a chorus's mix with the
+chorus switched in), so each switch is turned on and the still knobs that share its name
+are screened again under it.
 """
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -49,11 +54,11 @@ def screen(s: Synth, probe=HELD, log=print) -> Dict[str, Dict]:
     return {"base": base, "moved": moved, "screened": len(names)}
 
 
-def sweep(s: Synth, name: str, steps: int = 7, probe=HELD) -> List[Dict]:
+def sweep(s: Synth, name: str, steps: int = 7, probe=HELD, under: Optional[Dict[str, float]] = None) -> List[Dict]:
     rows = []
     p = s.params[name]
     for v in np.linspace(0, 1, steps):
-        m = measure(s.render(probe, {name: float(v)}), probe.hold)
+        m = measure(s.render(probe, {**(under or {}), name: float(v)}), probe.hold)
         try:
             p.raw_value = float(v)
             s._dirty.add(name)
@@ -141,6 +146,113 @@ def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print
     return result
 
 
+SWITCH = re.compile(r"^(.*?[ _\-.])(switch|enable|enabled|active|on|onoff|on_off|on/off)$", re.I)
+
+
+def _stem(name: str) -> Optional[str]:
+    """A switch's section, from its name: chorus_switch -> chorus_, filter 1 on -> filter 1 .
+    The switch word has to be its own last word (destination isn't a switch)."""
+    m = SWITCH.match(name.strip())
+    return m.group(1) if m and m.group(1).strip(" _-.") else None
+
+
+def _switches(s: Synth, mapped: Dict) -> List[str]:
+    """Parameters that switch a section in or out: named like one (chorus_switch, filter 1 on),
+    whether or not they changed the sound from the default patch on their own (a distortion
+    switched in with its drive at zero says nothing)."""
+    return [n for n in s.params if _stem(n) and not any(w in n.lower() for w in SKIP_WORDS)]
+
+
+def interactions(s: Synth, mapped: Dict, steps: int = 7, budget: int = 4000, log=print) -> Dict:
+    """Knobs that only work with another one on. For each switch, set it to the end away from
+    its default, then screen the still knobs of its section (the ones sharing its name stem)
+    at both extremes under it; a knob that now changes the sound clearly is swept under the
+    switch. `budget` caps the renders; a pass that runs out says where it stopped."""
+    still = set(mapped.get("still_from_default") or [])
+    found, renders, checked = [], 0, []
+    cut = None
+    for sw in _switches(s, mapped):
+        stem = _stem(sw)
+        cands = [n for n in s.params if n != sw and n.startswith(stem) and n in still
+                 and not any(w in n.lower() for w in SKIP_WORDS) and not _stem(n)]
+        if not cands:
+            continue
+        on = 1.0 if s.defaults[sw] < 0.5 else 0.0
+        need = 1 + 2 * len(cands)
+        if renders + need > budget:
+            cut = sw
+            break
+        under = {sw: on}
+        base = measure(s.render(HELD, under), HELD.hold)
+        renders += 1
+        try:
+            p = s.params[sw]
+            p.raw_value = on
+            shown = p.string_value
+        except Exception:
+            shown = None
+        s.restore()
+        woke = []
+        for n in cands:
+            eff = {}
+            for v in (0.0, 1.0):
+                m = measure(s.render(HELD, {**under, n: v}), HELD.hold)
+                renders += 1
+                for k, x in _effect(base, m).items():
+                    eff[k] = max(eff.get(k, 0), x)
+            if eff:
+                woke.append((n, eff))
+        checked.append({"switch": sw, "at": shown or on, "screened": len(cands), "woke": len(woke)})
+        for n, eff in woke:
+            if renders + steps > budget:
+                cut = f"{sw} (sweeping {n})"
+                break
+            rows = sweep(s, n, steps, under=under)
+            renders += steps
+            found.append({"knob": n, "with": sw, "at": shown or on, "effects": eff, "held": rows})
+        if cut:
+            break
+        log(f"  {sw}: {len(woke)} of {len(cands)} still knobs come alive with it at {shown or on}")
+    s.restore()
+    return {"found": found, "switches": checked, "renders": renders, "budget": budget, "cut_short_at": cut}
+
+
+def render_interactions(ix: Dict) -> List[str]:
+    L = ["", "## Knobs that only work with another on", "",
+         "Each switch was set away from its default, and the still knobs of its section (sharing its name) were "
+         "screened again under it; these came alive and were swept with the switch held there.", ""]
+    for f in ix["found"]:
+        L.append(describe(f["knob"], f["held"], f["effects"]) + f" (with {f['with']} at {f['at']})")
+    if not ix["found"]:
+        L.append("None found.")
+    quiet = [c["switch"] for c in ix["switches"] if not c["woke"]]
+    if quiet:
+        L += ["", "Switches whose section stayed still under them (from the default patch otherwise): "
+              + ", ".join(quiet) + "."]
+    if ix.get("cut_short_at"):
+        L += ["", f"Cut short at {ix['cut_short_at']}: the pass ran out of its {ix['budget']} renders."]
+    return L
+
+
+def add_interactions(path: str, out_dir: Path, steps: int = 7, budget: int = 4000, log=print) -> Dict:
+    """The interactions pass on a synth already mapped into out_dir: adds them to map.json
+    and map.md."""
+    mp = out_dir / "map.json"
+    if not mp.exists():
+        raise FileNotFoundError(f"no map in {out_dir}; map the synth first")
+    mapped = json.loads(mp.read_text())
+    t0 = time.time()
+    s = Synth(path)
+    ix = interactions(s, mapped, steps=steps, budget=budget, log=log)
+    ix["seconds"] = round(time.time() - t0, 1)
+    mapped["interactions"] = ix
+    mp.write_text(json.dumps(mapped, indent=1, default=float))
+    (out_dir / "map.md").write_text(render(mapped))
+    log(f"  {len(ix['found'])} knobs found that wake with a switch, {ix['renders']} renders, "
+        f"{ix['seconds']}s -> {out_dir}")
+    return ix
+
+
 def render(r: Dict) -> str:
     b = r["base"]
     L = [f"# {r['synth']}: how it works", "",
@@ -160,6 +272,8 @@ def render(r: Dict) -> str:
             eff = {k: v for k, v in change(low[0], low[-1]).items() if v >= 1}
             if eff:
                 L.append("  on a short C2: " + describe(name, low, eff).split(": ", 1)[-1])
+    if r.get("interactions"):
+        L += render_interactions(r["interactions"])
     L += ["", f"## Swept in {r['seconds']} s. Measures", ""] + [f"- {k}: {v}" for k, v in LABELS.items()]
     return "\n".join(L) + "\n"
 

@@ -1,4 +1,4 @@
-"""orphic monochord <plugin.vst3> [-o DIR] [--top N] [--steps N]"""
+"""orphic monochord <plugin.vst3> [-o DIR] [--top N] [--steps N] [--interactions [--budget N]]"""
 import argparse
 import sys
 from pathlib import Path
@@ -12,6 +12,9 @@ def main(argv=None):
     m.add_argument("-o", "--out")
     m.add_argument("--top", type=int, default=60)
     m.add_argument("--steps", type=int, default=7)
+    m.add_argument("--interactions", action="store_true",
+                   help="on a synth already mapped into -o: find knobs that only work with a switch on")
+    m.add_argument("--budget", type=int, default=4000, help="--interactions: the most renders to spend")
     r = sub.add_parser("render", help="render a song file, and (with --listen) hear it back")
     r.add_argument("song")
     r.add_argument("-o", "--out")
@@ -293,9 +296,12 @@ def main(argv=None):
         print(json.dumps(res, default=float))
         return
     if a.cmd == "monochord":
-        from .monochord import map_synth
+        from .monochord import add_interactions, map_synth
         out = Path(a.out) if a.out else Path("maps") / Path(a.plugin).stem
-        map_synth(a.plugin, out, steps=a.steps, top=a.top, log=log)
+        if a.interactions:
+            add_interactions(a.plugin, out, steps=a.steps, budget=a.budget, log=log)
+        else:
+            map_synth(a.plugin, out, steps=a.steps, top=a.top, log=log)
     elif a.cmd == "render":
         import json
         from .song import SongError, render
