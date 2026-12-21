@@ -98,3 +98,22 @@ def test_a_patch_is_where_every_render_starts(tmp_path):
         "a knob turned from the patch keeps the rest of the patch"
     with pytest.raises(ValueError, match="not VST3"):
         open_synth("/nope/Surge XT.vst3", str(bank), "Soft Pad")
+
+
+# In a song (Plans 35ca212d): an instrument on amsynth or Helm, knobs in its own units.
+
+def test_a_song_part_plays_on_amsynth_with_its_knobs():
+    from orphic.song import SongError, parse, render_source
+    song = {"tempo": 120, "instruments": {"lead": {"synth": "amsynth", "params": {"filter_cutoff": -0.3}},
+                                          "open": {"synth": "amsynth"}},
+            "sections": {"a": {"bars": 1, "lead": "C4/1 E4/1 G4/2", "open": "C4/1 E4/1 G4/2"}}}
+    tracks, total, _ = parse(song)
+    dark, shown = render_source(tracks["lead"], total)
+    bright, _ = render_source(tracks["open"], total)
+    assert shown == "amsynth" and dark.shape == bright.shape and dark.shape[0] == 2
+    md, mb = measure(dark, 0.5), measure(bright, 0.5)
+    assert md["brightness_hz"] < mb["brightness_hz"] / 2, "its knob, in its own units, was set"
+    assert float(np.abs(bright).max()) > 0.05
+    bad = parse({**song, "instruments": {"lead": {"synth": "amsynth", "params": {"cutofff": 1}}, "open": {"synth": "amsynth"}}})
+    with pytest.raises(SongError, match="no knob 'cutofff'"):
+        render_source(bad[0]["lead"], bad[1])

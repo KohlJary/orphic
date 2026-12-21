@@ -98,6 +98,12 @@ PLUGIN_DIRS = ["/usr/lib/vst3", "/usr/local/lib/vst3", str(Path.home() / ".vst3"
 SYNTHS = {"vitalium": "vitalium.vst3", "nekobi": "Nekobi.vst3", "surge": "Surge XT.vst3", "sfizz": "sfizz.vst3",
           "kars": "Kars.vst3"}
 EFFECTS = {"swankyamp": "SwankyAmp.vst3", "zamtube": "ZamTube.vst3"}
+LV2_SYNTHS = {"amsynth": "lv2:amsynth", "helm": "lv2:helm"}   # played by Orphic's own LV2 host (lv2synth.py)
+
+
+def _lv2_synth(name) -> Optional[str]:
+    n = str(name or "")
+    return LV2_SYNTHS.get(n.lower()) or (n if n.startswith("lv2:") else None)
 BUILTIN_FX = ("distortion", "compressor", "reverb", "chorus", "delay", "gain", "highpass", "lowpass", "noisegate",
               "convolution", "phaser", "bitcrush", "ladderfilter", "peak", "lowshelf", "highshelf", "deesser")
 
@@ -655,6 +661,8 @@ def render_synth(tr: Track, total: float) -> np.ndarray:
         saved = json.loads(p.read_text())
         spec.setdefault("synth", saved["synth"])
         spec["params"] = {**saved.get("params", {}), **(spec.get("params") or {})}
+    if _lv2_synth(spec["synth"]):
+        return _render_lv2(spec, tr, total)
     _quick_load()
     path = _plugin_path(spec["synth"])
     plugin = load_plugin(path)
@@ -675,6 +683,17 @@ def render_synth(tr: Track, total: float) -> np.ndarray:
         raise SongError(f"the synth {spec['synth']!r} gave no 1- or 2-channel output")
     a = np.asarray(a, dtype=np.float64)
     return np.vstack([a, a]) if a.shape[0] == 1 else a[:2]
+
+
+def _render_lv2(spec: Dict, tr: Track, total: float) -> np.ndarray:
+    """A part on an LV2 synth (amsynth, Helm): knobs by their symbols in the synth's own units,
+    as its map shows them. Reaper sessions print these parts as audio (it can't load them live)."""
+    from .lv2synth import open_synth
+    try:
+        s = open_synth(_lv2_synth(spec["synth"]))
+        return s.play([(e.start, e.dur, e.midi, e.vel) for e in tr.events], total, spec.get("params") or {})
+    except ValueError as e:
+        raise SongError(f"{spec['synth']}: {e}")
 
 
 def tool(name: str) -> str:

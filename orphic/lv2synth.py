@@ -134,7 +134,6 @@ class LV2Synth:
 
     def render(self, probe: Probe, settings: Optional[Dict[str, float]] = None) -> np.ndarray:
         """(2, n) audio for a probe, from the plugin's defaults plus `settings` (raw 0-1)."""
-        from .monochord import lv2host
         self.restore()
         for k, v in (settings or {}).items():
             if k not in self.params:
@@ -143,14 +142,38 @@ class LV2Synth:
             self._dirty.add(k)
         frames = int(round(probe.duration * SR))
         off = int(round(probe.hold * SR))
+        lines = [f"0 144 {n} {probe.velocity}" for n in probe.notes] + [f"{off} 128 {n} 0" for n in probe.notes]
+        values = {k: self.value(k, self.params[k].raw_value) for k in self._dirty | self.from_patch}
+        return self._run(lines, frames, values)   # the patch, then what's being turned
+
+    def play(self, notes, seconds: float, values: Optional[Dict[str, float]] = None) -> np.ndarray:
+        """(2, n) audio of a part: notes as (start s, length s, midi, velocity), knobs in the
+        plugin's own units (as its map shows them), over the patch if there is one."""
+        bad = [k for k in (values or {}) if k not in self.knobs]
+        if bad:
+            raise ValueError(f"{self.name} has no knob {bad[0]!r}")
+        ev = []
+        for start, dur, midi, vel in notes:
+            a, b = int(round(start * SR)), int(round((start + dur) * SR))
+            ev.append((b, 0, f"{b} 128 {int(midi)} 0"))
+            ev.append((a, 1, f"{a} 144 {int(midi)} {max(1, min(127, int(vel)))}"))
+        ev.sort(key=lambda x: (x[0], x[1]))   # at the same frame, a note ends before the next begins
+        vals = {k: self.value(k, self.defaults[k]) for k in self.from_patch}
+        for k, v in (values or {}).items():
+            lo, hi, _, whole = self.knobs[k]
+            v = min(hi, max(lo, float(v)))
+            vals[k] = float(round(v)) if whole else v
+        return self._run([x[2] for x in ev], int(round(seconds * SR)), vals)
+
+    def _run(self, lines, frames: int, values: Dict[str, float]) -> np.ndarray:
+        from .monochord import lv2host
         with tempfile.TemporaryDirectory() as t:
             ev, dst = Path(t) / "events.txt", Path(t) / "out.f32"
-            lines = [f"0 144 {n} {probe.velocity}" for n in probe.notes] + [f"{off} 128 {n} 0" for n in probe.notes]
             ev.write_text("\n".join(lines) + "\n")
             args = [str(lv2host()), self.uri, "-", str(dst), "0", str(SR), "--midi", str(ev), "--frames", str(frames)]
-            for k in self._dirty | self.from_patch:   # the patch, then what's being turned
-                args += ["-c", k, repr(self.value(k, self.params[k].raw_value))]
-            r = subprocess.run(args, capture_output=True, text=True, timeout=300)
+            for k, v in values.items():
+                args += ["-c", k, repr(float(v))]
+            r = subprocess.run(args, capture_output=True, text=True, timeout=900)
             if r.returncode != 0 or not dst.exists():
                 raise ValueError(f"Orphic's LV2 host failed on {self.name}: {r.stderr.strip()[-200:]}")
             y = np.fromfile(dst, dtype="<f4")
