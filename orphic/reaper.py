@@ -268,10 +268,10 @@ def build(song_path: Path, out_dir: Path, log=print, timeout: float = 300) -> Di
                           "fx": fxs, "shows": "808 kit in sfizz"})
         elif synthy and livable:
             try:
-                if spec.get("patch"):
-                    saved = json.loads((BELT / f"{spec['patch']}.json").read_text())
-                    spec.setdefault("synth", saved["synth"])
-                    spec["params"] = {**saved.get("params", {}), **(spec.get("params") or {})}
+                from .song import _belt_patch
+                spec = _belt_patch(spec)
+                if spec.get("start"):
+                    raise ValueError(f"it starts from the patch {spec['start']!r}, which isn't handed to Reaper yet")
                 norm, shown = _normalized(_plugin_path(spec["synth"]), spec.get("params"))
                 entry.update({"live": True, "synth": shown, "params": norm, "fx": fxs, "shows": shown})
             except Exception as e:

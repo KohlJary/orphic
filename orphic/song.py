@@ -36,7 +36,9 @@ A part can also be a MIDI clip from the project's clips/ folder, looped to fill 
 `guitar: {clip: chug}` plays clips/chug.mid (palm-muted notes are on MIDI channel 2).
 
 Instruments: `synth` (a VST3 synth by name or path: vitalium, nekobi, surge, ...,
-with `params` by name, or `patch`, a saved patch from her gun belt), `gm` (a General
+with `params` by name, or `patch`, a saved patch from her gun belt; `start: "Bass 1"` plays
+it from one of the synth's own patches, found by name (Surge's factory patches, amsynth's
+banks) or as a file, with `params` turned from there), `gm` (a General
 MIDI program, played by FluidSynth), `kit:` an acoustic kit (black-pearl, red-zeppelin,
 blonde-bop, blonde-bop-hr, buskmans-holiday; AVL Drumkits, with kick, snare, rim, hat,
 hat_pedal, open, low_tom, mid_tom, high_tom, crash, ride, ride_bell, splash, crash2),
@@ -99,6 +101,10 @@ SYNTHS = {"vitalium": "vitalium.vst3", "nekobi": "Nekobi.vst3", "surge": "Surge 
           "kars": "Kars.vst3"}
 EFFECTS = {"swankyamp": "SwankyAmp.vst3", "zamtube": "ZamTube.vst3"}
 LV2_SYNTHS = {"amsynth": "lv2:amsynth", "helm": "lv2:helm"}   # played by Orphic's own LV2 host (lv2synth.py)
+# where a synth's own patches are, for `start:` by name (a file path works for any synth)
+PATCH_HOMES = {"surge": [Path.home() / ".vst3" / "SurgeXTData" / "patches_factory",
+                         Path("/usr/share/surge-xt/patches_factory"), Path("/usr/share/surge/patches_factory")],
+               "amsynth": [Path("/usr/share/amsynth/banks")]}
 
 
 def _lv2_synth(name) -> Optional[str]:
@@ -124,7 +130,7 @@ SFZ_DIR = Path(os.environ.get("ORPHIC_SFZ_DIR", Path.home() / "acousmatic-data" 
 # sampled instruments: name -> folder under SFZ_DIR holding one .sfz (with its license)
 SFZ_LIBS = {"fsbs-direct": "freepats-direct"}
 SFZ_LEVEL_DB = {"fsbs-direct": 8.0}   # a DI guitar sample set comes out ~8 dB under a synth at the same gain
-INSTRUMENT_KEYS = {"synth", "patch", "params", "gm", "sfz", "kit", "samples", "knobs", "gain", "volume", "pan", "fx", "rig", "space"}   # Freepats FSBS electric guitar, direct (CC0): run it into an amp
+INSTRUMENT_KEYS = {"synth", "start", "patch", "params", "gm", "sfz", "kit", "samples", "knobs", "gain", "volume", "pan", "fx", "rig", "space"}   # Freepats FSBS electric guitar, direct (CC0): run it into an amp
 PM_SECONDS = float(os.environ.get("ORPHIC_PM_SECONDS", 0.08))      # how quickly a palm-muted note is damped
 PM_LOWPASS_HZ = float(os.environ.get("ORPHIC_PM_LOWPASS", 700.0))  # the palm takes the highs off the string
 PM_GAIN = float(os.environ.get("ORPHIC_PM_GAIN", 2.2))             # chugs are picked hard
@@ -428,6 +434,9 @@ def parse(song: Dict, base: Optional[Path] = None) -> Tuple[Dict[str, Track], fl
         given = [k for k in ("gm", "sfz", "synth") if spec.get(k) not in (None, "")]
         if spec.get("patch") and "synth" not in given:
             given.append("patch")
+        if spec.get("start") not in (None, "") and not ("synth" in given or "patch" in given):
+            raise SongError(f"start on {n!r} is a synth's own patch to play from, so it goes with synth (or a "
+                            "belt patch): synth: surge, start: \"Bass 1\"")
         if len(given) > 1:   # one would play and the other be ignored without a word
             raise SongError(f"instrument {n!r} has both {given[0]} and {given[1]}; it plays one sound source, "
                             f"so keep the one you want and take the other out")
@@ -650,22 +659,68 @@ def _set_params(plugin, params: Dict, path: str = ""):
     return {k: float(plugin.parameters[k].raw_value) for k in params}
 
 
-def render_synth(tr: Track, total: float) -> np.ndarray:
-    from mido import Message
-    from pedalboard import load_plugin
-    spec = dict(tr.spec)
+def start_patch(synth: str, start: str) -> Tuple[Path, Optional[str]]:
+    """(file, preset) for an instrument's `start`: a patch file, or a patch of the synth's own
+    found by name (Surge's factory folder; an amsynth bank's preset)."""
+    f = Path(str(start)).expanduser()
+    if f.is_file():
+        return f, None
+    key = str(synth).lower().replace("lv2:", "")
+    if key == "amsynth":
+        from .lv2synth import read_patch
+        for d in PATCH_HOMES["amsynth"]:
+            for bank in (sorted(d.glob("*.bank")) if d.is_dir() else []):
+                try:
+                    read_patch(str(bank), str(start))
+                    return bank, str(start)
+                except ValueError:
+                    continue
+    else:
+        from .host import find_patch
+        for d in PATCH_HOMES.get(key, []):
+            if d.is_dir():
+                try:
+                    return find_patch(str(d), str(start)), None
+                except ValueError as e:
+                    if "patches named" in str(e):
+                        raise SongError(str(e))
+                    break   # the folders are copies of one set; one look is enough
+    raise SongError(f"no starting patch {start!r} for {synth}: a patch file, or the name of one of its own patches"
+                    + (" (by name: " + ", ".join(sorted(PATCH_HOMES)) + ")" if key not in PATCH_HOMES else ""))
+
+
+def _belt_patch(spec: Dict) -> Dict:
+    """An instrument with its gun-belt patch filled in: the synth, the patch's start, its
+    params under the instrument's own."""
+    spec = dict(spec)
     if spec.get("patch"):
         p = BELT / f"{spec['patch']}.json"
         if not p.exists():
             raise SongError(f"no patch {spec['patch']!r} on the gun belt")
         saved = json.loads(p.read_text())
         spec.setdefault("synth", saved["synth"])
+        if saved.get("start") and not spec.get("start"):
+            spec["start"] = saved["start"]
         spec["params"] = {**saved.get("params", {}), **(spec.get("params") or {})}
+    return spec
+
+
+def render_synth(tr: Track, total: float) -> np.ndarray:
+    from mido import Message
+    from pedalboard import load_plugin
+    spec = _belt_patch(tr.spec)
     if _lv2_synth(spec["synth"]):
         return _render_lv2(spec, tr, total)
     _quick_load()
     path = _plugin_path(spec["synth"])
     plugin = load_plugin(path)
+    if spec.get("start"):
+        from .host import load_vst3_patch
+        f, _ = start_patch(spec["synth"], spec["start"])
+        try:
+            load_vst3_patch(plugin, f)
+        except ValueError as e:
+            raise SongError(f"{spec['synth']} can't start from {spec['start']!r}: {e}")
     _set_params(plugin, spec.get("params"), path)
     msgs = []
     for e in tr.events:
@@ -690,7 +745,8 @@ def _render_lv2(spec: Dict, tr: Track, total: float) -> np.ndarray:
     as its map shows them. Reaper sessions print these parts as audio (it can't load them live)."""
     from .lv2synth import open_synth
     try:
-        s = open_synth(_lv2_synth(spec["synth"]))
+        f, preset = start_patch(spec["synth"], spec["start"]) if spec.get("start") else (None, None)
+        s = open_synth(_lv2_synth(spec["synth"]), str(f) if f else None, preset)
         return s.play([(e.start, e.dur, e.midi, e.vel) for e in tr.events], total, spec.get("params") or {})
     except ValueError as e:
         raise SongError(f"{spec['synth']}: {e}")
@@ -1115,9 +1171,13 @@ def _heard_until(heard, marks, length, until):
     return ({k: v[:, :nf] for k, v in heard.items()}, [m for m in marks if m[1] < until], until)
 
 
-def save_patch(name: str, synth: str, params: Dict, notes: str = "") -> Path:
-    """Put a patch on the gun belt: a synth and its settings, under a name she can call."""
+def save_patch(name: str, synth: str, params: Dict, notes: str = "", start: Optional[str] = None) -> Path:
+    """Put a patch on the gun belt: a synth and its settings (from its own patch `start`, if
+    given), under a name she can call."""
     BELT.mkdir(parents=True, exist_ok=True)
     p = BELT / f"{name}.json"
-    p.write_text(json.dumps({"name": name, "synth": synth, "params": params, "notes": notes}, indent=1))
+    d = {"name": name, "synth": synth, "params": params, "notes": notes}
+    if start:
+        d["start"] = start
+    p.write_text(json.dumps(d, indent=1))
     return p
