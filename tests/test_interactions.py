@@ -79,7 +79,7 @@ def test_the_pass_lands_in_the_map(tmp_path, monkeypatch):
             "base": {}, "swept": {}, "still_from_default": MAPPED["still_from_default"]}
     (out / "map.json").write_text(json.dumps(base))
     import orphic.lv2synth as LS
-    monkeypatch.setattr(LS, "open_synth", lambda path: FakeSynth())
+    monkeypatch.setattr(LS, "open_synth", lambda path, patch_file=None, preset=None: FakeSynth())
     M.add_interactions("fake.vst3", out, steps=3, log=lambda *_: None)
     md = (out / "map.md").read_text()
     assert "## Knobs that only work with another on" in md and "chorus_mix" in md and "with chorus_switch at On" in md

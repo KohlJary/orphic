@@ -6,6 +6,10 @@ Pedalboard hosts VST3 only. lv2host.c already ran LV2 effects that lv2apply can'
 as float32. Each render is one run of the host from the plugin's own defaults plus the
 settings asked for, so every render starts from the same patch, as with a VST3.
 
+A starting patch (Plans 35ca212d: "other starting patches"): a Helm .helm file or one
+preset of an amsynth .bank, in the plugin's own units, becomes the synth's defaults, so
+every render starts from that patch and Monochord maps what each knob does from there.
+
 Knobs are the plugin's control inputs, toggles and switches (scale points) included,
 each set as 0..1 across its own range like a VST3's raw value; whole-numbered ones
 (integers, enumerations, toggles) are rounded. Freewheel, latency and the enable port
@@ -36,8 +40,37 @@ class LV2Param:
         return self._owner.shown(self.name, self.raw_value)
 
 
+def read_patch(path: str, preset: Optional[str] = None):
+    """(label, {symbol: value}) from a Helm patch (.helm, JSON with "settings") or one preset
+    of an amsynth bank (.bank: "<preset> <name> NAME" then "<parameter> SYMBOL VALUE" lines)."""
+    import json
+    text = Path(path).read_text(errors="replace")
+    if text.lstrip().startswith("{"):
+        d = json.loads(text)
+        vals = {k: float(v) for k, v in (d.get("settings") or {}).items() if isinstance(v, (int, float))}
+        return (d.get("patch_name") or Path(path).stem), vals
+    presets, cur = {}, None
+    for ln in text.splitlines():
+        if ln.startswith("<preset> <name>"):
+            cur = ln.split("<name>", 1)[1].strip()
+            presets[cur] = {}
+        elif ln.startswith("<parameter>") and cur is not None:
+            parts = ln.split()
+            if len(parts) == 3:
+                presets[cur][parts[1]] = float(parts[2])
+    if not presets:
+        raise ValueError(f"{path} isn't a patch I can read (a .helm file or an amsynth .bank)")
+    if preset is None:
+        raise ValueError(f"{Path(path).name} holds {len(presets)} presets; name one (--preset): "
+                         + ", ".join(list(presets)[:8]))
+    hit = presets.get(preset) or next((v for k, v in presets.items() if k.lower() == preset.lower()), None)
+    if hit is None:
+        raise ValueError(f"no preset {preset!r} in {Path(path).name}")
+    return preset, hit
+
+
 class LV2Synth:
-    def __init__(self, uri: str):
+    def __init__(self, uri: str, patch: Optional[Dict[str, float]] = None, patch_name: Optional[str] = None):
         info = subprocess.run(["lv2info", uri], capture_output=True, text=True, timeout=60).stdout
         if "Port 0" not in info:
             raise ValueError(f"no LV2 plugin {uri!r}")
@@ -68,6 +101,14 @@ class LV2Synth:
         if not self.knobs:
             raise ValueError(f"{uri!r} has no knobs")
         self.defaults = {k: (de - lo) / (hi - lo) for k, (lo, hi, de, _) in self.knobs.items()}
+        self.patch_name, self.from_patch = patch_name, set()
+        for k, v in (patch or {}).items():
+            if k in self.knobs:
+                lo, hi, _, _ = self.knobs[k]
+                self.defaults[k] = min(1.0, max(0.0, (float(v) - lo) / (hi - lo)))
+                self.from_patch.add(k)
+        if patch and not self.from_patch:
+            raise ValueError(f"none of that patch's settings are knobs of {self.name}")
         self.params = {k: LV2Param(self, k) for k in self.knobs}
         self._dirty = set()
         self.channels = 2
@@ -107,7 +148,7 @@ class LV2Synth:
             lines = [f"0 144 {n} {probe.velocity}" for n in probe.notes] + [f"{off} 128 {n} 0" for n in probe.notes]
             ev.write_text("\n".join(lines) + "\n")
             args = [str(lv2host()), self.uri, "-", str(dst), "0", str(SR), "--midi", str(ev), "--frames", str(frames)]
-            for k in self._dirty:
+            for k in self._dirty | self.from_patch:   # the patch, then what's being turned
                 args += ["-c", k, repr(self.value(k, self.params[k].raw_value))]
             r = subprocess.run(args, capture_output=True, text=True, timeout=300)
             if r.returncode != 0 or not dst.exists():
@@ -119,11 +160,17 @@ class LV2Synth:
         return np.vstack([a, a]) if a.shape[0] == 1 else a[:2]
 
 
-def open_synth(path: str):
-    """A synth to map: an LV2 instrument by URI or lv2:NAME, else a VST3 (host.Synth)."""
+def open_synth(path: str, patch_file: Optional[str] = None, preset: Optional[str] = None):
+    """A synth to map: an LV2 instrument by URI or lv2:NAME, else a VST3 (host.Synth). With a
+    patch file, an LV2 synth starts from that patch."""
     from .monochord import _lv2_uri
     uri = _lv2_uri(path)
     if uri:
+        if patch_file:
+            label, vals = read_patch(patch_file, preset)
+            return LV2Synth(uri, vals, label)
         return LV2Synth(uri)
+    if patch_file:
+        raise ValueError("starting from a patch works for LV2 synths (amsynth, Helm) so far, not VST3")
     from .host import Synth
     return Synth(path)

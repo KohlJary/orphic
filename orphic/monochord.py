@@ -122,15 +122,17 @@ def _numeric(vals):
         return False
 
 
-def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print) -> Dict:
+def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print,
+              patch_file: Optional[str] = None, preset: Optional[str] = None) -> Dict:
     from .lv2synth import open_synth
     t0 = time.time()
-    s = open_synth(path)
+    s = open_synth(path, patch_file, preset)
     label = getattr(s, "name", None) or Path(path).name
     log(f"{label}: {len(s.params)} parameters")
     sc = screen(s, log=log)
     ranked = sorted(sc["moved"].items(), key=lambda kv: -sum(min(v, 10) for v in kv[1].values()))
-    log(f"  {len(ranked)} of {sc['screened']} change the sound from the default patch; sweeping the top {min(top, len(ranked))}")
+    start = f"the patch {s.patch_name!r}" if getattr(s, "patch_name", None) else "the default patch"
+    log(f"  {len(ranked)} of {sc['screened']} change the sound from {start}; sweeping the top {min(top, len(ranked))}")
     swept = {}
     for name, eff in ranked[:top]:
         swept[name] = {"effects": eff, "held": sweep(s, name, steps), "low": None}
@@ -141,6 +143,8 @@ def map_synth(path: str, out_dir: Path, steps: int = 7, top: int = 60, log=print
               "base": sc["base"], "changes_sound": len(ranked), "swept": swept,
               "still_from_default": [n for n in s.params if n not in sc["moved"]][:2000],
               "probes": {"held": HELD.name, "low": LOW.name}, "seconds": round(time.time() - t0, 1)}
+    if getattr(s, "patch_name", None):
+        result.update({"patch": s.patch_name, "patch_file": str(patch_file), "preset": preset})
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "map.json").write_text(json.dumps(result, indent=1, default=float))
     (out_dir / "map.md").write_text(render(result))
@@ -245,7 +249,7 @@ def add_interactions(path: str, out_dir: Path, steps: int = 7, budget: int = 400
     mapped = json.loads(mp.read_text())
     from .lv2synth import open_synth
     t0 = time.time()
-    s = open_synth(path)
+    s = open_synth(path, mapped.get("patch_file"), mapped.get("preset"))   # from the patch it was mapped from
     ix = interactions(s, mapped, steps=steps, budget=budget, log=log)
     ix["seconds"] = round(time.time() - t0, 1)
     mapped["interactions"] = ix
@@ -258,11 +262,12 @@ def add_interactions(path: str, out_dir: Path, steps: int = 7, budget: int = 400
 
 def render(r: Dict) -> str:
     b = r["base"]
-    L = [f"# {r['synth']}: how it works", "",
-         f"Monochord map (orphic). {r['parameters']} parameters; from the default patch, {r['changes_sound']} of the "
+    start = f"the patch {r['patch']!r}" if r.get("patch") else "the default patch"
+    L = [f"# {r['synth']}: how it works" + (f", from {start}" if r.get("patch") else ""), "",
+         f"Monochord map (orphic). {r['parameters']} parameters; from {start}, {r['changes_sound']} of the "
          f"{r['screened']} screened change the sound (the rest belong to parts that are off, or do their work only "
          "in other patches). Each that does was swept end to end on a held C4; the strongest also on a short C2.", "",
-         "## The default patch", "",
+         f"## {start[0].upper() + start[1:]}", "",
          f"Pitch {_fmt('f0_hz', b.get('f0_hz'))} Hz, brightness {_fmt('brightness_hz', b.get('brightness_hz'))} Hz, "
          f"noise {b.get('noise')}, harmonicity {b.get('harmonicity')}, attack {b.get('attack_ms')} ms, sustain "
          f"{b.get('sustain')}, release {b.get('release_ms')} ms, width {b.get('width')}.", "",

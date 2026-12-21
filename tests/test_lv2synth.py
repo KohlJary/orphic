@@ -57,3 +57,44 @@ def test_monochord_maps_an_lv2_synth(tmp_path):
     assert r["synth"] == "amsynth" and r["changes_sound"] >= 4 and len(r["swept"]) == 4
     assert "filter_cutoff" in r["swept"] or "osc1_waveform" in r["swept"]
     assert (tmp_path / "amsynth" / "map.md").read_text().startswith("# amsynth: how it works")
+
+
+# Starting patches (Plans 35ca212d): a Helm .helm file or one preset of an amsynth bank.
+
+BANK = """amSynth
+<preset> <name> Soft Pad
+<parameter> amp_attack 0.9
+<parameter> filter_cutoff 0.2
+<preset> <name> Bright
+<parameter> amp_attack 0
+"""
+
+
+def test_read_patch_reads_a_bank_preset_and_a_helm_file(tmp_path):
+    from orphic.lv2synth import read_patch
+    bank = tmp_path / "b.bank"
+    bank.write_text(BANK)
+    assert read_patch(str(bank), "soft pad") == ("soft pad", {"amp_attack": 0.9, "filter_cutoff": 0.2})
+    with pytest.raises(ValueError, match="holds 2 presets; name one"):
+        read_patch(str(bank))
+    with pytest.raises(ValueError, match="no preset"):
+        read_patch(str(bank), "Nope")
+    helm = tmp_path / "x.helm"
+    helm.write_text('{"patch_name": "fluffy", "settings": {"amp_attack": 1.0, "osc_1_waveform": 2, "modulations": []}}')
+    assert read_patch(str(helm)) == ("fluffy", {"amp_attack": 1.0, "osc_1_waveform": 2.0})
+
+
+def test_a_patch_is_where_every_render_starts(tmp_path):
+    from orphic.lv2synth import open_synth
+    bank = tmp_path / "b.bank"
+    bank.write_text(BANK)
+    plain = open_synth("lv2:amsynth")
+    soft = open_synth("lv2:amsynth", str(bank), "Soft Pad")
+    assert soft.patch_name == "Soft Pad" and soft.from_patch == {"amp_attack", "filter_cutoff"}
+    a, b = measure(plain.render(HELD), HELD.hold), measure(soft.render(HELD), HELD.hold)
+    assert b["attack_ms"] > a["attack_ms"] * 10 and b["brightness_hz"] < a["brightness_hz"]
+    turned = measure(soft.render(HELD, {"amp_attack": 0.0}), HELD.hold)
+    assert turned["attack_ms"] < b["attack_ms"] / 5 and turned["brightness_hz"] < a["brightness_hz"], \
+        "a knob turned from the patch keeps the rest of the patch"
+    with pytest.raises(ValueError, match="not VST3"):
+        open_synth("/nope/Surge XT.vst3", str(bank), "Soft Pad")

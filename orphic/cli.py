@@ -15,6 +15,9 @@ def main(argv=None):
     m.add_argument("--interactions", action="store_true",
                    help="on a synth already mapped into -o: find knobs that only work with a switch on")
     m.add_argument("--budget", type=int, default=4000, help="--interactions: the most renders to spend")
+    m.add_argument("--patch", help="start from this patch instead of the default (LV2: a Helm .helm file or an "
+                                   "amsynth .bank with --preset)")
+    m.add_argument("--preset", help="--patch: which preset of a bank, by name")
     r = sub.add_parser("render", help="render a song file, and (with --listen) hear it back")
     r.add_argument("song")
     r.add_argument("-o", "--out")
@@ -297,12 +300,15 @@ def main(argv=None):
         return
     if a.cmd == "monochord":
         from .monochord import add_interactions, map_synth
+        import re
         stem = a.plugin[4:] if a.plugin.startswith("lv2:") else Path(a.plugin).stem
+        if a.patch:
+            stem += "@" + re.sub(r"[^a-z0-9]+", "-", (a.preset or Path(a.patch).stem).lower()).strip("-")
         out = Path(a.out) if a.out else Path("maps") / stem
         if a.interactions:
             add_interactions(a.plugin, out, steps=a.steps, budget=a.budget, log=log)
         else:
-            map_synth(a.plugin, out, steps=a.steps, top=a.top, log=log)
+            map_synth(a.plugin, out, steps=a.steps, top=a.top, log=log, patch_file=a.patch, preset=a.preset)
     elif a.cmd == "render":
         import json
         from .song import SongError, render
